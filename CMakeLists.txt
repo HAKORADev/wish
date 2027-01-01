@@ -14,9 +14,8 @@ else()
   add_compile_options(-Wall -Wextra)
 endif()
 
-# the icon is rendered from the SVG by scripts/render_assets.py (CI runs it before the
-# build) into assets/wish.ico + assets/wish-logo*.png; the .rc files find it through
-# the assets include path below
+# the icon ships as assets/wish.ico — scripts/render_assets.py regenerates it from the
+# SVG when it is missing; the .rc files find it through the assets include path below
 
 # ---------------------------------------------------------------- the shell ---
 add_executable(wish

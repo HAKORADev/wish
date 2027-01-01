@@ -34,7 +34,7 @@ jobs:
       - name: Render the icon assets
         if: steps.gate.outputs.exists == 'no'
         run: |
-          pip install cairosvg pillow
+          pip install pillow
           python scripts/render_assets.py
       - name: Configure and build
         if: steps.gate.outputs.exists == 'no'
