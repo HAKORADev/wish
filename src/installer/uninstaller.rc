@@ -1,1 +1,4 @@
+// uninstaller.rc — the wish uninstall binary: icon and the requireAdministrator
+// manifest (Program Files needs it)
 1 ICON "wish.ico"
+1 24 "uninstall.manifest"

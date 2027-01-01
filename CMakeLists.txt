@@ -42,7 +42,8 @@ add_executable(wtools
   src/tools/wu_wave2.c
   src/tools/wu_wave3.c
   src/tools/wu_wave4.c
-  src/tools/wu_wave5.c)
+  src/tools/wu_wave5.c
+  src/wish/wish_utf.c)
 target_include_directories(wtools PRIVATE src/wish)
 if(WIN32)
   target_sources(wtools PRIVATE src/tools/app.rc)
@@ -58,7 +59,8 @@ add_executable(wtools_tests
   src/tools/wu_wave2.c
   src/tools/wu_wave3.c
   src/tools/wu_wave4.c
-  src/tools/wu_wave5.c)
+  src/tools/wu_wave5.c
+  src/wish/wish_utf.c)
 target_include_directories(wtools_tests PRIVATE src/wish)
 
 enable_testing()
@@ -84,7 +86,12 @@ if(WIN32)
   add_executable(setup src/installer/installer.c src/installer/installer.rc)
   target_include_directories(setup PRIVATE ${CMAKE_SOURCE_DIR}/assets ${CMAKE_SOURCE_DIR}/src/installer)
   target_link_libraries(setup PRIVATE shell32 user32 advapi32 ole32 uuid)
+  # installer.rc already embeds the requireAdministrator manifest; skip the one
+  # MSVC would add on top (CVT1100 duplicate resource)
+  target_link_options(setup PRIVATE "/MANIFEST:NO")
   add_executable(uninstal src/installer/uninstaller.c src/installer/uninstaller.rc)
-  target_include_directories(uninstal PRIVATE ${CMAKE_SOURCE_DIR}/assets)
+  target_include_directories(uninstal PRIVATE ${CMAKE_SOURCE_DIR}/assets ${CMAKE_SOURCE_DIR}/src/installer)
   target_link_libraries(uninstal PRIVATE shell32 user32 advapi32)
+  # same manifest story: uninstaller.rc embeds its own, skip the generated one
+  target_link_options(uninstal PRIVATE "/MANIFEST:NO")
 endif()
