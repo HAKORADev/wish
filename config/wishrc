@@ -1,0 +1,14 @@
+# wishrc — wish reads this file once at startup, before the first prompt.
+# It is a plain wish script: anything you can type at the prompt works here.
+
+# a couple of aliases worth keeping
+alias ll='ls -l'
+alias la='ls -la'
+alias ..='cd ..'
+
+# the applet folder ships beside wish.exe; nothing to configure there.
+# add your own tool folders to PATH like bash does:
+# export PATH="$PATH:/c/your/tools"
+
+# a friendlier greeting for script debugging:
+# set -e        # stop the script when a command fails (uncomment if you want it)

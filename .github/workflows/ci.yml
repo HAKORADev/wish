@@ -1,0 +1,65 @@
+# Builds and tests every push and pull request. The Windows job compiles the shell,
+# the tools and the installer; the Linux job proves the POSIX half and runs the full
+# test harness. Both jobs run the 285-check unit suite.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Render the icon assets
+        run: |
+          pip install cairosvg pillow
+          python scripts/render_assets.py
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Unit tests (285 checks)
+        run: |
+          ./build/Release/wtools_tests.exe
+      - name: Shell smoke test
+        run: |
+          ./build/Release/wish.exe -c 'echo wish works'
+          ./build/Release/wish.exe -c 'a=(one two three); echo "${a[@]:1:2}" | tr -d " "'
+          ./build/Release/wish.exe -c 'echo smoke | sed "s/smoke/ok/"'
+      - name: Installer artifacts exist
+        run: |
+          if (!(Test-Path ./build/Release/setup.exe)) { throw "setup.exe missing" }
+          if (!(Test-Path ./build/Release/uninstal.exe)) { throw "uninstal.exe missing" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wish-windows
+          path: |
+            build/Release/wish.exe
+            build/Release/wtools.exe
+            build/Release/setup.exe
+            build/Release/uninstal.exe
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Render the icon assets
+        run: |
+          pip install cairosvg pillow
+          python scripts/render_assets.py
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --parallel
+      - name: Tests (unit suite + the shell harness)
+        run: ctest --test-dir build --output-on-failure
+      - name: Shell smoke test
+        run: |
+          ./build/wish -c 'echo wish works on posix too'
+          ./build/wish -c 'set -- a b c; echo "[${@:0}]|[${@:1:2}]"'

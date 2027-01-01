@@ -1,0 +1,92 @@
+# The release line: a push to main that changes VERSION (and any code push while the
+# tag for the current VERSION is missing) builds the Windows bundle, pushes the tag and
+# publishes the GitHub release with the notes built from CHANGELOG.md.
+name: release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read the version
+        id: ver
+        shell: bash
+        run: |
+          V=$(tr -d ' \r\n' < VERSION)
+          echo "version=$V" >> $GITHUB_OUTPUT
+          echo "tag=v$V" >> $GITHUB_OUTPUT
+      - name: Skip when the tag already exists
+        id: gate
+        shell: bash
+        run: |
+          if git ls-remote --tags origin "refs/tags/${{ steps.ver.outputs.tag }}" | grep -q "${{ steps.ver.outputs.tag }}"; then
+            echo "exists=yes" >> $GITHUB_OUTPUT
+          else
+            echo "exists=no" >> $GITHUB_OUTPUT
+          fi
+      - name: Render the icon assets
+        if: steps.gate.outputs.exists == 'no'
+        run: |
+          pip install cairosvg pillow
+          python scripts/render_assets.py
+      - name: Configure and build
+        if: steps.gate.outputs.exists == 'no'
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release --parallel
+      - name: Run the unit suite
+        if: steps.gate.outputs.exists == 'no'
+        run: ./build/Release/wtools_tests.exe
+      - name: Pack the bundle
+        if: steps.gate.outputs.exists == 'no'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path stage | Out-Null
+          Copy-Item build/Release/wish.exe stage/
+          Copy-Item build/Release/wtools.exe stage/
+          Copy-Item build/Release/setup.exe stage/
+          Copy-Item build/Release/uninstal.exe stage/
+          Copy-Item config/wishrc stage/
+          Copy-Item README.md stage/
+          Copy-Item LICENSE stage/
+          Compress-Archive -Path stage/* -DestinationPath "wish-${{ steps.ver.outputs.version }}-win-x64.zip" -Force
+      - name: Push the tag
+        if: steps.gate.outputs.exists == 'no'
+        shell: bash
+        run: |
+          git config user.name "wish-release-bot"
+          git config user.email "actions@github.com"
+          git tag -a "${{ steps.ver.outputs.tag }}" -m "wish ${{ steps.ver.outputs.version }}"
+          git push origin "${{ steps.ver.outputs.tag }}"
+      - name: Extract the release notes from CHANGELOG.md
+        if: steps.gate.outputs.exists == 'no'
+        id: notes
+        shell: bash
+        run: |
+          python -X utf8 - <<'PY'
+          import re
+          text = open('CHANGELOG.md', encoding='utf-8').read()
+          m = re.search(r'^## (0\.5\.0.*?)$(.*?)^(?=## )', text, re.S | re.M)
+          if not m:
+              print('no section found'); raise SystemExit(1)
+          body = m.group(2).strip()
+          open('release_notes.md', 'w', encoding='utf-8').write(body)
+          print(body[:400])
+          PY
+      - name: Publish the release
+        if: steps.gate.outputs.exists == 'no'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: "wish ${{ steps.ver.outputs.version }} — the first release"
+          body_path: release_notes.md
+          files: wish-${{ steps.ver.outputs.version }}-win-x64.zip
+          draft: false
+          prerelease: false
