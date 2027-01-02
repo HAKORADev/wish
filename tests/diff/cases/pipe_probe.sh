@@ -1,2 +1,3 @@
 printf 'AB\n' | cat
-printf 'AB\n' | wc -c
+printf 'x\ny\n' | cat
+printf 'x\ny\n' | sort

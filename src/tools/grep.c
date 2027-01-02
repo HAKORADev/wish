@@ -34,6 +34,7 @@ typedef struct GrepOpt {
     int icase, invert, lineno, count, quiet, lflag, ere, fixed;
     int word; /* -w: the match must start and end on word boundaries */
     int only; /* -o: print each match on its own line, like GNU */
+    int rec;  /* -r: walk directory operands */
     int prefix; /* filename prefix, automatic with more than one file */
 } GrepOpt;
 
@@ -142,6 +143,37 @@ static int grep_stream(const char *path, FILE *f, const char *pat, const GrepOpt
 }
 
 
+static int grep_stream(const char *path, FILE *f, const char *pat, const GrepOpt *o, long long *hits);
+
+/* -r: one file operand, and the directory walk it hangs from */
+static int grep_file_path(const char *path, const char *pat, GrepOpt *o, int *matched_any) {
+    FILE *f = wu_open_read(path);
+    if (!f) { wu_print_open_error("grep", path); return 2; }
+    long long hits;
+    if (grep_stream(path, f, pat, o, &hits) < 0) { fclose(f); fputs("grep: bad pattern\n", stderr); return 2; }
+    wu_close_read(f);
+    if (o->count) printf("%lld\n", hits);
+    if (o->lflag && hits > 0) puts(path);
+    if (hits > 0) *matched_any = 1;
+    return 0;
+}
+
+static int grep_dir(const char *dir, const char *pat, GrepOpt *o, int *matched_any) {
+    int count = 0;
+    WuEnt *e = wu_list_dir(dir, &count);
+    if (!e) { fprintf(stderr, "grep: %s: cannot read\n", dir); return 2; }
+    int rc = 0;
+    for (int k = 0; k < count; k++) {
+        if (!strcmp(e[k].name, ".") || !strcmp(e[k].name, "..")) continue;
+        char *full = wu_path_join(dir, e[k].name);
+        if (e[k].isdir) rc |= grep_dir(full, pat, o, matched_any);
+        else rc |= grep_file_path(full, pat, o, matched_any);
+        free(full);
+    }
+    wu_free_ents(e, count);
+    return rc;
+}
+
 int wu_grep(int argc, char **argv) {
     GrepOpt o = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     int nopfx = 0;
@@ -163,6 +195,7 @@ int wu_grep(int argc, char **argv) {
                 case 'h': nopfx = 1; break;
                 case 'E': o.ere = 1; break;
                 case 'F': o.fixed = 1; break;
+                case 'r': o.rec = 1; break;
                 default:
                     fprintf(stderr, "grep: unknown flag -%c\n", *p);
                     return 2;
@@ -177,17 +210,16 @@ int wu_grep(int argc, char **argv) {
         return 2;
     }
     int files = argc - i;
-    o.prefix = files > 1 && !nopfx;
+    o.prefix = (files > 1 || o.rec) && !nopfx;
     int rc = 0, matched_any = 0;
     for (int k = i; k < argc; k++) {
-        FILE *f = wu_open_read(argv[k]);
-        if (!f) { wu_print_open_error("grep", argv[k]); rc = 2; continue; }
-        long long hits;
-        if (grep_stream(argv[k], f, pat, &o, &hits) < 0) { fclose(f); fputs("grep: bad pattern\n", stderr); return 2; }
-        wu_close_read(f);
-        if (o.count) printf("%lld\n", hits);
-        if (o.lflag && hits > 0) puts(argv[k]);
-        if (hits > 0) matched_any = 1;
+        if (o.rec) {
+            WuEnt ent;
+            if (!wu_stat_ent(argv[k], argv[k], &ent)) {
+                if (ent.isdir) { rc |= grep_dir(argv[k], pat, &o, &matched_any); continue; }
+            }
+        }
+        rc |= grep_file_path(argv[k], pat, &o, &matched_any);
     }
     if (files == 0) {
         long long hits;
