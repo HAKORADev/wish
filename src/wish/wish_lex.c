@@ -194,7 +194,7 @@ Tok *lex_line(const char *line) {
 
         /* a standalone { or } at a word start is bash's reserved word: a brace group token.
          * Glued braces ({a..e}, echo {}) and braces mid-word stay plain content. */
-        if ((c == '{' || c == '}') && !cur && (p[1] == 0 || strchr(" \t\n;&|<>()", p[1]))) {
+        if ((c == '{' || c == '}') && !cur && (p[1] == 0 || strchr(" \t\n\r;&|<>()", p[1]))) {
             tail->next = tok_new(c == '{' ? TK_LBRACE : TK_RBRACE);
             tail = tail->next;
             tail->spos = p;      /* the group body is the raw text between the two spans */

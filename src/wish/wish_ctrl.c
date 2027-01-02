@@ -625,8 +625,10 @@ int scan_next_command(const char *s, size_t *end, Vec *bodies) {
             int kind = K_NONE;
             if (c == '{' || c == '}') {
                 wlen = 1;
-                int standalone = (w == s || strchr(" \t\n;&|", w[-1])) &&
-                                 (w[1] == 0 || w[1] == ' ' || w[1] == '\t' || w[1] == '\n' || w[1] == ';');
+                /* \r counts as a delimiter too: a CRLF-checked-out script must not glue
+                 * its closing brace to the carriage return */
+                int standalone = (w == s || strchr(" \t\n\r;&|", w[-1])) &&
+                                 (w[1] == 0 || w[1] == ' ' || w[1] == '\t' || w[1] == '\n' || w[1] == '\r' || w[1] == ';');
                 if (standalone) kind = (c == '{') ? K_OPEN_BRACE : K_CLOSE_BRACE;
                 else { p++; cont = 0; continue; } /* a glued brace is plain content */
             } else {
