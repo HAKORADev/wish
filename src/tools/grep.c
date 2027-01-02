@@ -165,7 +165,11 @@ static int grep_dir(const char *dir, const char *pat, GrepOpt *o, int *matched_a
     int rc = 0;
     for (int k = 0; k < count; k++) {
         if (!strcmp(e[k].name, ".") || !strcmp(e[k].name, "..")) continue;
-        char *full = wu_path_join(dir, e[k].name);
+        /* the printed prefix joins with '/', GNU's own spelling on windows too */
+        size_t dl = strlen(dir);
+        char *full = (char *)malloc(dl + strlen(e[k].name) + 2);
+        if (!full) wu_die();
+        sprintf(full, "%s%s%s", dir, (dl && dir[dl - 1] != '/' && dir[dl - 1] != '\\') ? "/" : "", e[k].name);
         if (e[k].isdir) rc |= grep_dir(full, pat, o, matched_any);
         else rc |= grep_file_path(full, pat, o, matched_any);
         free(full);
