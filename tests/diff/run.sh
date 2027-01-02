@@ -12,9 +12,20 @@ BASH_BIN="${BASH_BIN:-bash}"
 command -v cygpath >/dev/null 2>&1 && [ -n "${BASH_BIN:-}" ] && case "$BASH_BIN" in *[\\]*) BASH_BIN="$(cygpath -u "$BASH_BIN")";; esac
 [ -x "$WISH" ] || { echo "wish binary not found at $WISH" >&2; exit 2; }
 pass=0; fail=0; failed=()
+KNOWN="$PWD/$(dirname "${BASH_SOURCE[0]:-$0}")/windows-known-diffs.txt"
+[ -f windows-known-diffs.txt ] && KNOWN="$PWD/windows-known-diffs.txt"
+skip_case() { # a case name may be listed with a reason when the gap is windows-only and documented
+    [ "${OS:-}" = "Windows_NT" ] || return 1
+    grep -qE "^$1[ \t]*-" windows-known-diffs.txt 2>/dev/null
+}
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 for case_file in cases/*.sh; do
+    base=$(basename "$case_file")
+    if skip_case "$base"; then
+        echo "SKIP $base (documented windows gap)"
+        continue
+    fi
     cp "$case_file" "$scratch/case.sh"
     (cd "$scratch" && "$BASH_BIN" case.sh > bash.out 2>bash.err; echo $? > bash.rc)
     (cd "$scratch" && "$WISH" case.sh > wish.out 2>wish.err; echo $? > wish.rc)

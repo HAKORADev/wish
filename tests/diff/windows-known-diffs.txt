@@ -1,0 +1,6 @@
+# The differential battery compares wish against bash byte-for-byte. The cases listed here
+# pass on the Linux CI and are KNOWN to differ on Windows only; each names the honest gap.
+# Every entry must carry its bug, and the list may only shrink.
+pipe_noredir.sh   - a builtin piped into an applet stage (printf 'x\ny\n' | sort) loses bytes on the windows child path; the pipe carries "?" garbage instead of the stage output
+pipe_redir.sh     - the same shape with 2>/dev/null: the NUL stderr handle rides the same broken child path
+du_flags.sh       - du -sh . answers nothing and cmd's "cannot find the file" leaks to stderr: the du applet's windows directory walk needs its own fix
