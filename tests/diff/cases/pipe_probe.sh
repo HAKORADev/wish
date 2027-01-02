@@ -1,3 +1,4 @@
-printf 'AB\n' | cat
-printf 'x\ny\n' | cat
+printf 'a\nb\n' | sort
+printf 'x\ny\n' | wc -c
+printf 'x\ny\n' | head -n 2
 printf 'x\ny\n' | sort
