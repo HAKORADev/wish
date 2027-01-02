@@ -43,7 +43,8 @@ for case_file in cases/*.sh; do
         cat "$scratch/wish.err" || true
         echo "--- bytes (bash vs wish, first differing lines):"
         if ! diff -q "$scratch/bash.out" "$scratch/wish.out" >/dev/null 2>&1; then
-            diff "$scratch/bash.out" "$scratch/wish.out" | grep -E '^[<>]' | head -4 | od -c | head -8
+            echo "[bash.out]"; od -c "$scratch/bash.out" | head -6
+            echo "[wish.out]"; od -c "$scratch/wish.out" | head -6
         fi
     fi
 done
