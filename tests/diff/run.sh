@@ -7,7 +7,9 @@ set -u
 cd "$(dirname "$0")"
 WISH="${WISH:-../../build/Release/wish.exe}"
 [ -x "$WISH" ] || WISH="${WISH:-../../build/wish}"
+command -v cygpath >/dev/null 2>&1 && WISH="$(cygpath -u "$WISH")" # a windows-style env path into a bash-executable one
 BASH_BIN="${BASH_BIN:-bash}"
+command -v cygpath >/dev/null 2>&1 && [ -n "${BASH_BIN:-}" ] && case "$BASH_BIN" in *[\\]*) BASH_BIN="$(cygpath -u "$BASH_BIN")";; esac
 [ -x "$WISH" ] || { echo "wish binary not found at $WISH" >&2; exit 2; }
 pass=0; fail=0; failed=()
 scratch="$(mktemp -d)"
