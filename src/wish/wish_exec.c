@@ -45,7 +45,8 @@ int g_busy = 0; /* a child/pipeline is running: the Ctrl+C handler stays quiet t
 enum {
     B_NONE = 0, B_CD, B_PWD, B_ECHO, B_EXIT, B_EXPORT, B_UNSET, B_ENV, B_SET,
     B_WHICH, B_TYPE, B_CLEAR, B_HELP,
-    B_TEST, B_PRINTF, B_READ, B_EVAL, B_SOURCE, B_LOCAL, B_DECLARE, B_SHIFT, B_BREAK, B_CONTINUE, B_RETURN
+    B_TEST, B_PRINTF, B_READ, B_EVAL, B_SOURCE, B_LOCAL, B_DECLARE, B_SHIFT, B_BREAK, B_CONTINUE, B_RETURN,
+    B_ALIAS, B_UNALIAS, B_HISTORY, B_GETOPTS
 };
 
 static int builtin_id(const char *name) {
@@ -73,6 +74,10 @@ static int builtin_id(const char *name) {
     if (!strcmp(name, "break")) return B_BREAK;
     if (!strcmp(name, "continue")) return B_CONTINUE;
     if (!strcmp(name, "return")) return B_RETURN;
+    if (!strcmp(name, "alias")) return B_ALIAS;
+    if (!strcmp(name, "unalias")) return B_UNALIAS;
+    if (!strcmp(name, "history")) return B_HISTORY;
+    if (!strcmp(name, "getopts")) return B_GETOPTS;
     return B_NONE;
 }
 
@@ -323,8 +328,10 @@ static int bi_which(char **argv, int as_type) {
         const char *name = argv[i];
         if (as_type && builtin_id(name)) { printf("%s is a wish builtin\n", name); continue; }
         if (as_type && func_body(name)) { printf("%s is a function\n", name); continue; }
+        if (as_type && g_interactive && alias_lookup(name)) { printf("%s is aliased to `%s'\n", name, alias_lookup(name)); continue; }
         char *p = which_search(name);
         if (p) { puts(p); free(p); }
+        else if (as_type) { fprintf(stderr, "%s: not found\n", name); rc = 1; } /* type reports misses on stderr, like bash */
         else { printf("%s: not found\n", name); rc = 1; }
     }
     return rc;
@@ -374,6 +381,7 @@ static int bi_help(void) {
         "\n"
         "builtins: cd pwd echo exit export unset env set which type clear help\n"
         "          test [ printf read eval source . local declare typeset shift break continue return\n"
+        "          alias unalias history getopts\n"
         "\n"
         "options:  echo -n -e -E; set -e (errexit; unwinds scripts, returns to the prompt\n"
         "          interactively); set -- words sets \"$@\"\n"
@@ -385,10 +393,13 @@ static int bi_help(void) {
         "          stay global inside functions, honest); slices: ${arr[@]:o:l} and the\n"
         "          r34 ${@:o:l} positional slices (offset 0 is $0), negative offsets count\n"
         "          from the span, negative lengths and ${x?msg} ABORT the command with\n"
-        "          rc 1 like bash (a script also ends); no trap, getopts, aliases, job\n"
-        "          tables, ${v/p/r}, [[ =~ ]], process substitution or history; functions\n"
-        "          cannot run inside pipelines or with redirections on Windows (no fork\n"
-        "          there); no line editing beyond the console's own backspace.\n",
+        "          rc 1 like bash (a script also ends); functions run in pipelines and with\n"
+        "          redirections on Windows too (the stage re-enters this exe, no fork there);\n"
+        "          the compiled-in applets always win over PATH (busybox rule: System32's\n"
+        "          sort.exe/find.exe never shadow them); aliases, history and getopts speak\n"
+        "          bash's shapes; still honest gaps: no trap, job tables, [[ =~ ]], process\n"
+        "          substitution or set -x/-u; the console line editor does history, cursor\n"
+        "          keys and the syntax highlight on Windows.\n",
         stdout);
     return 0;
 }
@@ -419,6 +430,10 @@ int run_builtin_argv(char **argv) {
         case B_BREAK: return bi_break(argv, 0);
         case B_CONTINUE: return bi_break(argv, 1);
         case B_RETURN: return bi_return(argv);
+        case B_ALIAS: return bi_alias(argv);
+        case B_UNALIAS: return bi_unalias(argv);
+        case B_HISTORY: return bi_history(argv);
+        case B_GETOPTS: return bi_getopts(argv);
         default: return 127;
     }
 }
@@ -1132,6 +1147,39 @@ static int exec_pipeline_win(Cmd *cmds, int bg) {
             status = spawn_group(c->group, in, out, err);
             restore_assigns(sv, na);
         }
+        /* bash's alias rule: the first word of a simple command substitutes textually before
+         * anything else looks at it — and ONLY in an interactive shell (probed: bash defines
+         * aliases in scripts but never expands them there without expand_aliases). The value
+         * plus the already-expanded (re-quoted) arguments re-parse, so the value expands at
+         * USE time; with pipes or redirections the stage rides --exec-script like a group
+         * (the child needs no alias table — the line is fully expanded), without them it
+         * runs in-process. The depth guard ends a loop. */
+        else if (g_interactive && !c->dbl && !c->group && argvs[i][0] && g_alias_depth < 16 && alias_lookup(argvs[i][0])) {
+            Buf nb;
+            buf_init(&nb);
+            buf_puts(&nb, alias_lookup(argvs[i][0]));
+            for (int a = 1; argvs[i][a]; a++) { buf_putc(&nb, ' '); wish_quote_word(&nb, argvs[i][a]); }
+            char *aline = buf_take(&nb);
+            AssignSave sv[32];
+            int na = apply_assigns(&assigns[i], sv, 32);
+            g_alias_depth++;
+            if (n == 1 && !in_open && !out_open && !err_open && !dup21) {
+                status = run_text_x(aline, NULL); /* stdio untouched: in-process is exact */
+                g_alias_depth--;
+                restore_assigns(sv, na);
+                fflush(stdout);
+                fflush(stderr);
+                free(aline);
+                free_assigns(assigns, n);
+                free_all(argvs, n);
+                free(pure);
+                return status;
+            }
+            status = spawn_group(aline, in, out, err);
+            g_alias_depth--;
+            restore_assigns(sv, na);
+            free(aline);
+        }
         /* a [[ ]] runs in-process: it prints nothing, so the pipe wiring is untouched */
         if (c->dbl) {
             status = dbl_bracket_eval(c->argv);
@@ -1144,9 +1192,23 @@ static int exec_pipeline_win(Cmd *cmds, int bg) {
             status = run_function(argvs[i][0], argvs[i]);
             restore_assigns(sv, na);
         } else if (first_word_is_function(c)) {
-            /* no fork on Windows: a function cannot own a pipeline stage or redirections */
-            fprintf(stderr, "wish: %s: functions cannot run in pipelines or with redirections on Windows\n", argvs[i][0]);
-            status = 127;
+            /* no fork on Windows: the stage runs in a child of this exe (--exec-script, the
+             * group trick) with the whole function table serialized ahead of the call, so a
+             * function that calls another one still resolves; the pipes and redirections
+             * stay wired by the caller. bash's behaviour, honest mechanism. */
+            Buf s;
+            buf_init(&s);
+            func_serialize_all(&s);
+            Buf cl;
+            buf_init(&cl);
+            for (int a = 0; argvs[i][a]; a++) { if (a) buf_putc(&cl, ' '); wish_quote_word(&cl, argvs[i][a]); }
+            if (cl.s) buf_puts(&s, cl.s);
+            buf_free(&cl);
+            AssignSave sv[32];
+            int na = apply_assigns(&assigns[i], sv, 32);
+            status = spawn_group(s.s, in, out, err);
+            restore_assigns(sv, na);
+            buf_free(&s);
         } else if (first_word_is_builtin(c) && n == 1 && !c->redirs) {
             AssignSave sv[32];
             int na = apply_assigns(&assigns[i], sv, 32);
@@ -1166,32 +1228,43 @@ static int exec_pipeline_win(Cmd *cmds, int bg) {
         } else {
             AssignSave sv[32];
             int na = apply_assigns(&assigns[i], sv, 32);
+            /* busybox rule: the 40 compiled-in applets always win. CreateProcess would
+             * resolve System32's own sort.exe/find.exe — native tools with different byte
+             * rules (sort.exe reads pipes as UTF-16 under CP 65001 and prints ??), so an
+             * applet-named stage re-enters this exe with --wu directly, pipes and
+             * redirections intact. Only non-applet names go through PATH. */
+            int is_applet = argvs[i][0] && wu_applet_id(argvs[i][0]) >= 0;
             char *line;
             {
                 Buf cl;
                 buf_init(&cl);
+                if (is_applet) {
+                    char *selfp = self_exe_path();
+                    if (selfp) {
+                        quote_arg(&cl, selfp);
+                        buf_puts(&cl, " --wu");
+                        free(selfp);
+                    }
+                }
                 for (int a = 0; argvs[i][a]; a++) { if (a) buf_putc(&cl, ' '); quote_arg(&cl, argvs[i][a]); }
                 line = buf_take(&cl);
             }
             DWORD pid = 0;
             HANDLE h = spawn_one(line, in, out, err, &pid);
-            if (!h && argvs[i][0] && wu_applet_id(argvs[i][0]) >= 0) {
-                /* the applet names CreateProcess could not resolve run from inside this exe:
-                 * re-enter with --wu so the stage's pipes and redirections stay intact */
-                DWORD e = GetLastError();
-                if (e == 2 || e == 3 /* FILE_NOT_FOUND / PATH_NOT_FOUND */) {
-                    char *selfp = self_exe_path();
-                    if (selfp) {
-                        Buf cl2;
-                        buf_init(&cl2);
-                        quote_arg(&cl2, selfp);
-                        buf_puts(&cl2, " --wu");
-                        for (int a = 0; argvs[i][a]; a++) { buf_putc(&cl2, ' '); quote_arg(&cl2, argvs[i][a]); }
-                        char *line2 = buf_take(&cl2);
-                        h = spawn_one(line2, in, out, err, &pid);
-                        free(line2);
-                        free(selfp);
-                    }
+            if (!h && !is_applet && argvs[i][0] && wu_applet_id(argvs[i][0]) >= 0) {
+                /* safety net (unreachable while is_applet decided the line): a name that
+                 * became an applet between the check and the spawn still re-enters here */
+                char *selfp = self_exe_path();
+                if (selfp) {
+                    Buf cl2;
+                    buf_init(&cl2);
+                    quote_arg(&cl2, selfp);
+                    buf_puts(&cl2, " --wu");
+                    for (int a = 0; argvs[i][a]; a++) { buf_putc(&cl2, ' '); quote_arg(&cl2, argvs[i][a]); }
+                    char *line2 = buf_take(&cl2);
+                    h = spawn_one(line2, in, out, err, &pid);
+                    free(line2);
+                    free(selfp);
                 }
             }
             free(line);
@@ -1545,10 +1618,24 @@ static int exec_pipeline_posix(Cmd *cmds, int bg) {
                 int st = run_function(argvs[i][0], argvs[i]);
                 _exit(st > 255 ? 255 : st < 0 ? 0 : st);
             }
-            execvp(argvs[i][0], argvs[i]);
-            if (errno == ENOENT && argvs[i][0] && wu_applet_id(argvs[i][0]) >= 0) {
-                /* the applets compile into this exe: the fork child runs the one the PATH
-                 * had no answer for, with the stage's stdio already wired */
+            /* the alias re-parse rides the fork like the Windows --exec-script trick: the
+             * fork already gave the private state, so only the depth guard resets. The
+             * interactive gate matches bash: scripts never expand aliases. */
+            if (g_interactive && g_alias_depth < 16 && alias_lookup(argvs[i][0])) {
+                Buf nb;
+                buf_init(&nb);
+                buf_puts(&nb, alias_lookup(argvs[i][0]));
+                for (int a = 1; argvs[i][a]; a++) { buf_putc(&nb, ' '); wish_quote_word(&nb, argvs[i][a]); }
+                char *aline = buf_take(&nb);
+                g_alias_depth = 0;
+                int st = run_text_x(aline, NULL);
+                fflush(stdout);
+                fflush(stderr);
+                _exit(st > 255 ? 255 : st < 0 ? 0 : st);
+            }
+            /* busybox rule (same as the Windows executor): the compiled-in applets win over
+             * PATH, so a stage named sort/find never lands on the system's own tool */
+            if (argvs[i][0] && wu_applet_id(argvs[i][0]) >= 0) {
                 int ac = 0;
                 while (argvs[i][ac]) ac++;
                 int st = wu_run_applet(argvs[i][0], ac, argvs[i]);
@@ -1556,6 +1643,7 @@ static int exec_pipeline_posix(Cmd *cmds, int bg) {
                 fflush(stderr);
                 _exit(st > 255 ? 255 : st < 0 ? 0 : st);
             }
+            execvp(argvs[i][0], argvs[i]);
             fprintf(stderr, "wish: %s: %s\n", argvs[i][0], errno == ENOENT ? "command not found" : "cannot start");
             _exit(errno == ENOENT ? 127 : 126);
         }

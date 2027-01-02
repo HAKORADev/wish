@@ -6,9 +6,9 @@
  * Classes (the Linux-ish set): keywords magenta, command words cyan, variables yellow,
  * strings green, operators red, comments grey. Everything else prints in the console's
  * own colour. */
+#include "wish.h" /* every .c includes this first (the POSIX build needs its stdio too) */
 #ifdef _WIN32
 #include <windows.h>
-#include "wish.h"
 
 #define HIST_MAX 200
 
@@ -31,10 +31,19 @@ void wish_history_add(const char *line) {
     g_hist[g_hn++] = wish_strdup(line);
 }
 
+/* the history builtin's view: 0-based, oldest first */
+int wish_history_count(void) { return g_hn; }
+
+const char *wish_history_get(int i) {
+    if (i < 0 || i >= g_hn) return NULL;
+    return g_hist[i];
+}
+
 static void console_setup(void) {
     if (g_mode_set) return;
     g_hin = GetStdHandle(STD_INPUT_HANDLE);
     g_hout = GetStdHandle(STD_OUTPUT_HANDLE);
+    HANDLE herr = GetStdHandle(STD_ERROR_HANDLE);
     DWORD m = 0;
     if (GetConsoleMode(g_hin, &m)) {
         g_old_in = m;
@@ -42,10 +51,17 @@ static void console_setup(void) {
         m |= ENABLE_WINDOW_INPUT;
         SetConsoleMode(g_hin, m);
     }
+    /* the editor draws through stderr (the prompt and the highlight go there), the shell's
+     * own output through stdout: both console handles need the VT escape switch, or the
+     * colours print as junk and the cursor maths desyncs */
     if (GetConsoleMode(g_hout, &m)) {
         g_old_out = m;
         m |= ENABLE_VIRTUAL_TERMINAL_PROCESSING;
         SetConsoleMode(g_hout, m);
+    }
+    if (herr != NULL && herr != INVALID_HANDLE_VALUE && herr != g_hout && GetConsoleMode(herr, &m)) {
+        m |= ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+        SetConsoleMode(herr, m);
     }
     g_mode_set = 1;
 }
@@ -222,8 +238,12 @@ char *wish_read_line(const char *prompt, int *aborted) {
         for (DWORD k = 0; k < nread; k++) {
             if (rec[k].EventType != KEY_EVENT || !rec[k].Event.KeyEvent.bKeyDown) continue;
             KEY_EVENT_RECORD *ke = &rec[k].Event.KeyEvent;
-            wchar_t uc = ke->uChar.AsciiChar ? 0 : ke->uChar.UnicodeChar;
-            char a = ke->uChar.AsciiChar;
+            /* uChar is a union: UnicodeChar is the truth under ReadConsoleInputW, and the
+             * old code read AsciiChar (the same storage, low byte) to decide uc — every
+             * plain ASCII keystroke then looked like a control character and the editor
+             * swallowed it. One read, both views. */
+            wchar_t uc = ke->uChar.UnicodeChar;
+            char a = (uc < 128) ? (char)uc : 0;
             if (a == 3) { /* Ctrl+C: drop the line, offer a fresh prompt */
                 fputs("^C\n", stderr);
                 *aborted = 1;
@@ -340,5 +360,7 @@ char *wish_read_line(const char *prompt, int *aborted) {
 
 void wish_history_add(const char *line) { (void)line; }
 void wish_line_shutdown(void) {}
+int wish_history_count(void) { return 0; } /* the POSIX replica's REPL is cooked and non-interactive */
+const char *wish_history_get(int i) { (void)i; return NULL; }
 
 #endif /* _WIN32 */

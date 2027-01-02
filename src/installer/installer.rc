@@ -1,6 +1,6 @@
 // installer.rc — the wish setup binary: icon, the requireAdministrator manifest
 // (Program Files needs it) and a version block.
-#include <winver.h>
+#include <windows.h> /* the whole SDK header: rc tools disagree on what winver.h alone needs */
 
 1 ICON "wish.ico"
 1 24 "app.manifest"

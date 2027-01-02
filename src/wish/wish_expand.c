@@ -512,6 +512,74 @@ static void emit_substring(Buf *out, const char *nm, long off, int have_len, lon
     emit_substring_value(out, shell_getenv(nm), off, have_len, len);
 }
 
+/* ---- ${v/pat/rep} substitution (bash 5.2 probed) ---- */
+
+/* the longest match length of the glob pat against value[i..vlen), or -1. Longest-first
+ * like bash's glob reading; the probe copies the candidate span, so no value mutation. */
+static int pat_match_len(const char *pat, const char *value, size_t i, size_t vlen) {
+    char *tmp = (char *)malloc(vlen - i + 1);
+    if (!tmp) return -1;
+    for (size_t j = vlen; j > i; j--) {
+        memcpy(tmp, value + i, j - i);
+        tmp[j - i] = 0;
+        if (glob_match(pat, tmp)) { free(tmp); return (int)(j - i); }
+    }
+    free(tmp);
+    return -1;
+}
+
+/* the substitution emitter: / first match, /# start-anchored, /% end-anchored, //
+ * every match (anchors combine: ${v//%pat} = every end-anchored match, bash's reading).
+ * The replacement is a literal — bash keeps & literal there too, no backrefs. */
+static void emit_substitution(Buf *out, const char *value, const char *pat, const char *rep,
+                              int all, int anchor_start, int anchor_end) {
+    size_t vl = strlen(value);
+    if (!all) {
+        size_t start = 0, end = vl;
+        int found = 0;
+        if (anchor_start) {
+            int l = pat_match_len(pat, value, 0, vl);
+            if (l >= 0) { start = 0; end = (size_t)l; found = 1; }
+        } else if (anchor_end) {
+            for (size_t i = 0; i <= vl; i++) {
+                if (glob_match(pat, value + i)) { start = i; end = vl; found = 1; break; }
+            }
+        } else {
+            for (size_t i = 0; i < vl; i++) {
+                int l = pat_match_len(pat, value, i, vl);
+                if (l > 0 || (l == 0 && !*pat)) { start = i; end = i + (size_t)l; found = 1; break; }
+            }
+        }
+        if (!found) { buf_puts(out, value); return; }
+        buf_putn(out, value, start);
+        buf_puts(out, rep);
+        buf_putn(out, value + end, vl - end);
+        return;
+    }
+    /* every match, left to right, each the longest at its spot; a position without a
+     * match advances one character, bash's rule (no empty-match loops) */
+    size_t prev = 0, i = 0;
+    while (i < vl) {
+        int len = -1;
+        if (anchor_start) {
+            if (i == 0) len = pat_match_len(pat, value, 0, vl);
+        } else if (anchor_end) {
+            if (glob_match(pat, value + i)) len = (int)(vl - i);
+        } else {
+            len = pat_match_len(pat, value, i, vl);
+        }
+        if (len > 0) {
+            buf_putn(out, value + prev, i - prev);
+            buf_puts(out, rep);
+            i += (size_t)len;
+            prev = i;
+        } else {
+            i++;
+        }
+    }
+    buf_putn(out, value + prev, vl - prev);
+}
+
 /* the $@ view of a value list: "${@...}" in dquote is one field per element, bare
  * (or ${*...}) joins with spaces and splits per quoting — bash's "$@" rule */
 static void emit_at_view(Fielder *f, Buf *out, int at, int from_dquote, char **vals, size_t n) {
@@ -1071,6 +1139,56 @@ static void expand_brace(Fielder *f, Buf *out, const char **pp, int from_dquote)
         }
     } else if (*p == '?' || *p == '-' || *p == '=' || *p == '+') {
         op = *p++; /* the bare ${x?w} / ${x-w} / ${x=w} / ${x+w} forms (no colon) */
+    } else if (*p == '/') {
+        /* ${v/pat/rep} — bash 5.2 substitution: / the first match, // every match, /#
+         * anchored at the start, /% anchored at the end. The pattern is a glob and the
+         * replacement a literal (bash keeps & literal there); a missing replacement
+         * deletes. Scalars here — ${arr[@]/...} stays an honest unsupported form. */
+        p++;
+        int all = 0, anchor_start = 0, anchor_end = 0;
+        if (*p == '/') { all = 1; p++; }
+        if (*p == '#') { anchor_start = 1; p++; }
+        else if (*p == '%') { anchor_end = 1; p++; }
+        Buf pb;
+        buf_init(&pb);
+        while (*p && *p != '}' && *p != '/') {
+            if (*p == '\\' && p[1]) { buf_putc(&pb, p[1]); p += 2; continue; }
+            buf_putc(&pb, *p++);
+        }
+        char *patraw = buf_take(&pb);
+        char *repraw = NULL;
+        if (*p == '/') {
+            p++;
+            Buf rb;
+            buf_init(&rb);
+            while (*p && *p != '}') {
+                if (*p == '\\' && p[1]) { buf_putc(&rb, p[1]); p += 2; continue; }
+                buf_putc(&rb, *p++);
+            }
+            repraw = buf_take(&rb);
+        }
+        if (!patraw || *p != '}') {
+            free(patraw);
+            free(repraw);
+            free(nm);
+            fputs("wish: unterminated ${\n", stderr);
+            while (*p && *p != '}') p++;
+            if (*p) p++;
+            *pp = p;
+            return;
+        }
+        p++; /* the closing } */
+        char *pat = expand_raw_value(patraw);
+        char *rep = repraw ? expand_raw_value(repraw) : wish_strdup("");
+        free(patraw);
+        free(repraw);
+        const char *value = shell_getenv(nm);
+        emit_substitution(out, value ? value : "", pat, rep, all, anchor_start, anchor_end);
+        free(pat);
+        free(rep);
+        free(nm);
+        *pp = p;
+        return;
     } else if (*p == '#' || *p == '%') {
         op = *p;
         p++;

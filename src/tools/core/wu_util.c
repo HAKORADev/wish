@@ -144,7 +144,10 @@ void w2_human(long long b, char *out, size_t n) {
     int ui = 0;
     while (v >= 1024.0 && ui < 4) { v /= 1024.0; ui++; }
     if (ui == 0) snprintf(out, n, "%lld", b);
-    else snprintf(out, n, "%.1f%s", v, units[ui - 1]);
+    /* GNU human_readable's shape (du -h / df -h / ls -h all print it): below 10 one
+     * decimal ("4.0K"), at 10 and past it a whole number ("20K"), truncating like GNU */
+    else if (v < 10.0) snprintf(out, n, "%.1f%s", v, units[ui - 1]);
+    else snprintf(out, n, "%lld%s", (long long)v, units[ui - 1]);
 }
 
 void sb_putn(StrBuf *b, const char *s, size_t n) {
@@ -1765,6 +1768,43 @@ char *wu_path_join(const char *a, const char *b) {
 
 /* one directory listing, name-sorted; the dot entries are always filtered (ls -a adds its
  * own "." and ".." so a listing never depends on platform quirks) */
+/* ------------------------------------------------------------- disk usage --- */
+
+/* the bytes a file takes ON DISK, GNU du's measure (not the byte length):
+ * POSIX: st_blocks (512-byte units) straight from the inode; Windows: the byte size
+ * rounded up to the volume's cluster (sparse/NTFS-compressed would need the real
+ * allocated ranges — the honest round-up is what the runner's filesystem shows for
+ * every file the battery creates). Directories on Windows report their entry as 0
+ * (FindFirstFile has no dir size; MSYS's du is compared against the same shape). */
+long long wu_alloc_of(const char *path, long long size, int isdir) {
+#ifdef _WIN32
+    (void)path;
+    if (isdir) return 0;
+    if (size <= 0) return 0;
+    DWORD sc = 1, bs = 512, fc = 0, tc = 0;
+    char root[4] = "C:\\";
+    const char *p = path;
+    if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':') {
+        root[0] = (char)toupper((unsigned char)p[0]);
+    } else {
+        char cwd[MAX_PATH];
+        if (GetCurrentDirectoryA(MAX_PATH, cwd) &&
+            ((cwd[0] >= 'A' && cwd[0] <= 'Z') || (cwd[0] >= 'a' && cwd[0] <= 'z')) && cwd[1] == ':') {
+            root[0] = (char)toupper((unsigned char)cwd[0]);
+        }
+    }
+    /* GetDiskFreeSpaceA answers per volume; a fresh call per du run is cheap next to the walk */
+    if (!GetDiskFreeSpaceA(root, &sc, &bs, &fc, &tc)) return size; /* fall back to the length */
+    long long cluster = (long long)sc * (long long)bs;
+    if (cluster <= 0) return size;
+    return ((size + cluster - 1) / cluster) * cluster;
+#else
+    struct stat st;
+    if (stat(path, &st)) return size;
+    return (long long)st.st_blocks * 512;
+#endif
+}
+
 WuEnt *wu_list_dir(const char *path, int *count) {
     *count = 0;
     int cap = 32;
@@ -1797,6 +1837,11 @@ WuEnt *wu_list_dir(const char *path, int *count) {
         n++;
     } while (FindNextFileW(h, &fd));
     FindClose(h);
+    for (int k = 0; k < n; k++) {
+        char *full = wu_path_join(path, v[k].name);
+        v[k].alloc = wu_alloc_of(full, v[k].size, v[k].isdir);
+        free(full);
+    }
 #else
     DIR *d = opendir(path);
     if (!d) { free(v); return NULL; }
@@ -1812,6 +1857,7 @@ WuEnt *wu_list_dir(const char *path, int *count) {
         v[n].mtime = (long long)st.st_mtime;
         v[n].isdir = S_ISDIR(st.st_mode);
         v[n].readonly = access(full, W_OK) != 0;
+        v[n].alloc = (long long)st.st_blocks * 512;
         free(full);
         n++;
     }
@@ -1990,6 +2036,7 @@ int wu_stat_ent(const char *path, const char *dispname, WuEnt *e) {
     e->isdir = S_ISDIR(st.st_mode);
     e->readonly = access(path, W_OK) != 0;
 #endif
+    e->alloc = wu_alloc_of(path, e->size, e->isdir);
     e->name = (char *)dispname; /* borrowed: the caller owns the storage */
     return 0;
 }

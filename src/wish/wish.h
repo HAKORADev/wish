@@ -205,6 +205,17 @@ extern int g_return_flag, g_return_status;   /* return N: function / source unwi
 char *wish_read_line(const char *prompt, int *aborted); /* malloc'd line; *aborted on Ctrl+C; NULL on EOF */
 void wish_history_add(const char *line);                /* the REPL records each full command */
 void wish_line_shutdown(void);                          /* restore the console modes */
+int wish_history_count(void);                           /* the history builtin: entries kept */
+const char *wish_history_get(int i);                    /* 0-based, oldest first; NULL out of range */
+
+/* ---- aliases (wish_ctrl.c) ---- */
+void alias_add(const char *name, const char *value);    /* defines or replaces */
+const char *alias_lookup(const char *name);             /* NULL when the name is not one */
+int alias_remove(const char *name);                     /* 1 when it existed */
+extern int g_alias_depth;  /* the executor's alias re-entry guard (an alias loop ends) */
+/* every function definition as "name() { body; }" source lines (the pipeline children
+ * re-parse them; Windows has no fork, so a function stage re-enters this exe) */
+void func_serialize_all(Buf *out);
 
 /* runs one command text through the compound layer (scripts, wishrc, source, function
  * bodies, eval, command substitution); returns the status of its last command */
@@ -230,6 +241,13 @@ int bi_local(char **argv);
 int bi_declare(char **argv); /* typeset is the same builtin */
 int bi_break(char **argv, int is_continue);
 int bi_return(char **argv);
+int bi_alias(char **argv);
+int bi_unalias(char **argv);
+int bi_history(char **argv);
+int bi_getopts(char **argv);
+/* shell-quotes one word into out (single quotes, '\'' escaping) so a rebuilt command
+ * line re-parses to the same word; used by the alias expansion and the pipeline children */
+void wish_quote_word(Buf *out, const char *s);
 
 /* shell functions */
 void func_add(const char *name, char *body); /* takes ownership of body */

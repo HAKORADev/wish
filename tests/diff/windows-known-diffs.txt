@@ -2,12 +2,17 @@
 # pass on the Linux CI and are KNOWN to differ on Windows only; each names the honest gap.
 # Every entry must carry its bug, and the list may only shrink.
 #
-# SORT'S WINDOWS PIPE READ (pinned by cases/pipe_probe.sh): any two-line pipe into the
-# sort applet answers "??\r\n" instead of the sorted lines - the reader decodes the pipe
-# bytes as wide characters and the CRT prints the replacements. cat/wc/head on the same
-# pipe are byte-exact. The fix belongs in sort's read_streams windows path.
-pipe_noredir.sh        - sort's windows pipe read (see above), not the pipe itself
-pipe_redir.sh          - the same shape with 2>/dev/null
-du_flags.sh            - du -sh . | sort -h hits the same sort read; du's own walk also owes its windows pass
-pipe_probe.sh          - the pinned reproduction of the sort read (fails here, passes on linux)
-the_report_one_liner.sh - the FILES section's du|sort and the ls -a g bytes ride the same windows read path; the grammar (for/case/brace groups/grep -r) is exact
+# The 0.5.0 pinned gaps are GONE: the battery's `sort`/`find` were never our code —
+# CreateProcess resolved System32's own sort.exe (which reads pipes as UTF-16 under CP
+# 65001 and prints ??) — so the executor now routes every compiled-in applet name through
+# wish itself (the busybox rule). pipe_probe, pipe_noredir and pipe_redir pass byte-exact
+# on both platforms again.
+#
+# The du cases stay pinned for WINDOWS only, and the reason is the filesystem, not the
+# grammar: GNU du reports bytes ON DISK, and on Linux our du now does exactly that
+# (st_blocks) — du_flags and the_report_one_liner pass byte-exact there. On NTFS the
+# allocation of a directory entry is the volume's business (ours counts 0 for the entry
+# itself, MSYS's du reports whatever Cygwin's stat emulates); until the runner's actual
+# numbers are on record, these two wait on the Windows side rather than guess.
+du_flags.sh             - windows dir-entry allocation semantics vs MSYS's du (Linux: green)
+the_report_one_liner.sh - same du -h half as du_flags (the grammar, grep -rn and sort: green)

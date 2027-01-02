@@ -43,10 +43,11 @@ file carries the whole shell inside it — and run it. It needs one UAC prompt a
 everything in `Program Files\wish`:
 
 - `wish.exe` — the shell and the tools, one exe
-- `uninstal.exe` — a copy of the installer that removes; `uninstal.data` lists everything it
-  touches, and its PATH edit removes the single wish folder entry
-- `%APPDATA%\wish\wishrc` — your startup script (aliases, options; the prompt hides
-  user@host unless you set `PROMPT_SHOW_USER=1` in it)
+- `uninstall.exe` — a copy of the installer that removes; `uninstall.data` lists everything it
+  touches, and its PATH edit removes the single wish folder entry, so PATH lines you added
+  after the install survive. `uninstall.exe 1` also removes the wishrc; the default keeps it
+- `%APPDATA%\wish\wishrc` — your startup script (aliases, options); the prompt is
+  `user@host:~$` by default, `PROMPT_QUIET=1` in the wishrc brings the bare folder back
 
 The installer also adds the folder to PATH, associates `.sh` with wish, pins a Start Menu
 shortcut and registers an Apps entry. Without elevation it falls back to
@@ -56,18 +57,19 @@ shortcut and registers an Apps entry. Without elevation it falls back to
 
 ```text
 C:\> wish
-$ echo hello | tr h H
+user@host:~$ echo hello | tr h H
 Hello
-$ a=(one two three)
-$ echo "${a[@]:1:2}"
+user@host:~$ a=(one two three)
+user@host:~$ echo "${a[@]:1:2}"
 two three
-$ for s in "A B" "C"; do case "$s" in "A B") echo AB;; *) echo other;; esac; done
+user@host:~$ for s in "A B" "C"; do case "$s" in "A B") echo AB;; *) echo other;; esac; done
 AB
 other
-$ false && { echo yes; } || echo no
+user@host:~$ false && { echo yes; } || echo no
 no
-$ find . -name '*.txt' | sort | head -n 3
-$ exit
+user@host:~$ printf 'alpha\nbeta\n' | sort | head -n 1
+alpha
+user@host:~$ exit
 ```
 
 Run a script the bash way — `wish script.sh arg1 arg2` — or double-click a `.sh` file; the
@@ -116,9 +118,9 @@ not do yet, in plain words:
 
 - all variables are exported (no shell-only variables; `local` gives function-scoped shadows)
 - IFS is fixed to space/tab/newline; arrays are 0-based, dense with unset holes
-- no `trap`, `getopts`, job tables, `[[ =~ ]]` or process substitution yet
-- functions cannot run inside pipelines on Windows (no fork there); brace groups can, via
-  the `--exec-script` child
+- no `trap`, job tables, `[[ =~ ]]`, process substitution or `set -x`/`-u` yet (`getopts`
+  and aliases speak bash's shapes, including the probed silent-mode rules)
+- `${arr[@]/pat/rep}` substitution is scalar-only — `${v/pat/rep}` `//` `/#` `/%` work
 - `sed`'s pattern side has no `\N` backreferences; the replacement side speaks them
 
 The changelog records every change as it lands, the same way the code moves.

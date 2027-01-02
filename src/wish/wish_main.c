@@ -67,27 +67,31 @@ static void prompt_expand(Buf *b, const char *ps1) {
     }
 }
 
+#ifndef _WIN32 /* the Windows REPL builds its prompt into the line editor */
 static void print_prompt(void) {
     const char *ps1 = getenv("PS1");
     Buf b; buf_init(&b);
     if (ps1 && *ps1) {
         prompt_expand(&b, ps1);
     } else {
-        /* user@host shows only when the wishrc asks for it (PROMPT_SHOW_USER=1);
-         * the default is the quiet path that carries the working information */
-        const char *show = getenv("PROMPT_SHOW_USER");
-        prompt_expand(&b, (show && *show == '1') ? "\\u@\\h:\\w$ " : "\\w$ ");
+        /* the Linux look is the default now: user@host:~$ ; PROMPT_QUIET=1 brings the
+         * bare working-directory form back */
+        const char *quiet = getenv("PROMPT_QUIET");
+        prompt_expand(&b, (quiet && *quiet == '1') ? "\\w$ " : "\\u@\\h:\\w$ ");
     }
     fputs(b.s ? b.s : "$ ", stderr);
     fflush(stderr);
     buf_free(&b);
 }
+#endif
 
+#ifndef _WIN32 /* the Windows REPL gets its continuation prompt from the line editor */
 static void print_ps2(void) {
     const char *ps2 = getenv("PS2");
     fputs((ps2 && *ps2) ? ps2 : "> ", stderr);
     fflush(stderr);
 }
+#endif
 
 /* ------------------------------------------------------------------- rc file --- */
 
@@ -349,8 +353,8 @@ int main(int argc, char **argv) {
                 const char *ps1 = getenv("PS1");
                 if (ps1 && *ps1) prompt_expand(&pb, ps1);
                 else {
-                    const char *show = getenv("PROMPT_SHOW_USER");
-                    prompt_expand(&pb, (show && *show == '1') ? "\\u@\\h:\\w$ " : "\\w$ ");
+                    const char *quiet = getenv("PROMPT_QUIET");
+                    prompt_expand(&pb, (quiet && *quiet == '1') ? "\\w$ " : "\\u@\\h:\\w$ ");
                 }
             }
             char *got = wish_read_line(pb.s ? pb.s : "", &aborted);

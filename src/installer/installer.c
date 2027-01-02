@@ -5,17 +5,19 @@
  * double-clicking the download installs the whole thing. With the embedded
  * requireAdministrator manifest it elevates, then:
  *   1. writes wish.exe (from the embedded payload, or from beside the exe in a dev build)
- *      and a copy of itself as uninstal.exe into the install directory
+ *      and a copy of itself as uninstall.exe into the install directory
  *      (C:\Program Files\wish by default, --dir overrides),
  *   2. writes %APPDATA%\wish\wishrc when there is none (the startup script, embedded here),
  *   3. appends the install directory to the system PATH,
  *   4. associates .sh with wish under HKCU\Software\Classes (open + icon),
  *   5. pins a Start Menu shortcut,
  *   6. registers an Uninstall entry so Settings > Apps knows wish,
- *   7. writes uninstal.data — the manifest the uninstaller reads back.
- * The uninstaller is the same binary: a copy named uninstal.exe dispatches to the removal
+ *   7. writes uninstall.data — the manifest the uninstaller reads back.
+ * The uninstaller is the same binary: a copy named uninstall.exe dispatches to the removal
  * logic, which removes exactly the manifest's list — its PATH edit drops the one wish
- * folder entry, not a snapshot of the whole PATH.
+ * folder entry, not a snapshot of the whole PATH, so PATH edits made after the install
+ * survive. When it finishes (and when the uninstaller finishes) an interactive run shows
+ * a small completion pop-up; --quiet stays console-silent for automation.
  *
  * Exit codes: 0 ok, 1 failed (the message says what and why).
  */
@@ -189,18 +191,18 @@ static void make_shortcut(const char *dir) {
 }
 
 /* the startup script written once (a missing or user-edited file is never overwritten);
- * PROMPT_SHOW_USER stays off unless the user asks for it — the quiet prompt is the default */
+ * the prompt is user@host:~$ by default now — PROMPT_QUIET=1 brings the bare folder back */
 static const char *WISHRC_TEXT =
     "# wishrc - wish reads this file once at startup, before the first prompt.\n"
     "# It is a plain wish script: anything you can type at the prompt works here.\n"
     "\n"
-    "# a couple of aliases worth keeping\n"
+    "# a couple of aliases worth keeping (wish speaks alias/unalias now)\n"
     "alias ll='ls -l'\n"
     "alias la='ls -la'\n"
     "alias ..='cd ..'\n"
     "\n"
-    "# the prompt shows the working directory only; uncomment to see user@host in front\n"
-    "# PROMPT_SHOW_USER=1\n"
+    "# the prompt looks like Linux's by default (user@host:~$); uncomment for the bare folder\n"
+    "# PROMPT_QUIET=1\n"
     "\n"
     "# your own tool folders, the bash way:\n"
     "# export PATH=\"$PATH:/c/your/tools\"\n";
@@ -279,11 +281,11 @@ static void register_uninstall(void) {
     char key[256], exe[MAX_PATH], icon[MAX_PATH], un[MAX_PATH];
     _snprintf(key, sizeof key, "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\wish");
     path_join(exe, sizeof exe, g_dir, "wish.exe");
-    path_join(un, sizeof un, g_dir, "uninstal.exe");
+    path_join(un, sizeof un, g_dir, "uninstall.exe");
     _snprintf(icon, sizeof icon, "%s,0", exe);
     icon[sizeof icon - 1] = 0;
     char quiet[MAX_PATH * 2];
-    _snprintf(quiet, sizeof quiet, "\"%s\" --quiet", un);
+    _snprintf(quiet, sizeof quiet, "\"%s\"", un);
     quiet[sizeof quiet - 1] = 0;
     reg_set(HKEY_CURRENT_USER, key, "DisplayName", "wish (a bash-flavoured shell for Windows)");
     reg_set(HKEY_CURRENT_USER, key, "DisplayVersion", WISH_VERSION);
@@ -321,11 +323,11 @@ static void copy_payload(const char *name, char *dst, size_t dn) {
 
 int main(int argc, char **argv) {
     if (!GetModuleFileNameA(NULL, g_selfpath, sizeof g_selfpath)) die("cannot locate the installer", NULL);
-    /* one binary, two jobs: a copy named uninstal.exe removes, everything else installs */
+    /* one binary, two jobs: a copy named uninstall.exe removes, everything else installs */
     {
         const char *b = strrchr(g_selfpath, '\\');
         b = b ? b + 1 : g_selfpath;
-        if (_strnicmp(b, "uninstal", 8) == 0) return uninstall_main(argc, argv);
+        if (_strnicmp(b, "uninstall", 9) == 0) return uninstall_main(argc, argv);
     }
     _snprintf(g_self, sizeof g_self, "%s", g_selfpath);
     g_self[sizeof g_self - 1] = 0;
@@ -343,7 +345,7 @@ int main(int argc, char **argv) {
             puts("usage: wish-install [--dir DIR] [--quiet]");
             puts("  installs wish.exe into DIR (default: Program Files\\wish),");
             puts("  writes the wishrc, adds the folder to PATH, associates .sh, and");
-            puts("  writes uninstal.data + uninstal.exe (a copy of this exe) for the");
+            puts("  writes uninstall.data + uninstall.exe (a copy of this exe) for the");
             puts("  clean removal. The exe ships inside this file.");
             return 0;
         } else die("unknown argument", argv[i]);
@@ -369,11 +371,18 @@ int main(int argc, char **argv) {
     }
 
     if (!quiet) printf("wish setup %s -> %s\n", WISH_VERSION, g_dir);
+    /* installed vs updated: the pop-up says which one this run was */
+    int updating = 0;
+    {
+        char prev[MAX_PATH];
+        path_join(prev, sizeof prev, g_dir, "wish.exe");
+        updating = GetFileAttributesA(prev) != INVALID_FILE_ATTRIBUTES;
+    }
     CreateDirectoryA(g_dir, NULL);
 
     /* the manifest lands FIRST: a half-finished run still uninstalls cleanly */
     char manifest_path[MAX_PATH];
-    path_join(manifest_path, sizeof manifest_path, g_dir, "uninstal.data");
+    path_join(manifest_path, sizeof manifest_path, g_dir, "uninstall.data");
     g_manifest = fopen(manifest_path, "w");
     if (!g_manifest) die("cannot write the manifest", manifest_path);
     manifest("install", g_dir);
@@ -384,7 +393,7 @@ int main(int argc, char **argv) {
     /* the uninstaller is this exe itself, copied under its uninstall name */
     {
         char target[MAX_PATH];
-        path_join(target, sizeof target, g_dir, "uninstal.exe");
+        path_join(target, sizeof target, g_dir, "uninstall.exe");
         if (!CopyFileA(g_selfpath, target, FALSE))
             die("could not copy the uninstaller into the install directory", target);
         manifest("file", target);
@@ -401,12 +410,34 @@ int main(int argc, char **argv) {
     CoUninitialize();
 
     if (!quiet) {
-        printf("  wish.exe, uninstal.exe            copied\n");
+        printf("  wish.exe, uninstall.exe            copied\n");
         printf("  PATH                                 %s\n", g_hklm ? "(system, appended)" : "(user, appended)");
         printf("  .sh                                  opens with wish\n");
         printf("  wishrc                               %s\n", g_wishrc[0] ? g_wishrc : "(left as is)");
         printf("installed. open a NEW terminal and type wish.\n");
-        printf("uninstall: \"Settings > Apps\" or %s\\uninstal.exe\n", g_dir);
+        printf("uninstall: \"Settings > Apps\" or %s\\uninstall.exe\n", g_dir);
+    }
+    if (!quiet) {
+        /* the completion pop-up the download double-click deserves: where wish landed
+         * and what to type to start it (updated runs say so too) */
+        char msg[1024];
+        _snprintf(msg, sizeof msg,
+                  "wish %s %s.\n\n"
+                  "Installed to:  %s\n"
+                  "The folder is on the PATH and .sh files open with wish.\n\n"
+                  "Open a NEW terminal and type:  wish",
+                  WISH_VERSION, updating ? "was updated" : "is installed", g_dir);
+        msg[sizeof msg - 1] = 0;
+        wchar_t *wmsg = (wchar_t *)malloc((strlen(msg) + 1) * sizeof(wchar_t));
+        wchar_t *wtitle = (wchar_t *)malloc(32 * sizeof(wchar_t));
+        if (wmsg && wtitle) {
+            MultiByteToWideChar(CP_UTF8, 0, msg, -1, wmsg, (int)(strlen(msg) + 1));
+            MultiByteToWideChar(CP_UTF8, 0, "wish installer", -1, wtitle, 31);
+            wtitle[31] = 0;
+            MessageBoxW(NULL, wmsg, wtitle, MB_OK | MB_ICONINFORMATION);
+        }
+        free(wmsg);
+        free(wtitle);
     }
     return 0;
 }

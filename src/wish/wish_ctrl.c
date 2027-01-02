@@ -383,6 +383,19 @@ const char *func_body(const char *name) {
     return NULL;
 }
 
+/* every definition as re-parseable source: "name() {\n<body>\n}\n" per function. The
+ * Windows pipeline path serializes the whole table when a function stage has to run in
+ * a child (no fork there — the child is a fresh wish with --exec-script), so a function
+ * that calls another one still resolves. */
+void func_serialize_all(Buf *out) {
+    for (Func *f = g_funcs; f; f = f->next) {
+        buf_puts(out, f->name);
+        buf_puts(out, "() {\n");
+        buf_puts(out, f->body ? f->body : "");
+        buf_puts(out, "\n}\n");
+    }
+}
+
 int run_text_x(const char *text, Vec *pre_heredocs);
 
 /* calls a shell function with the given argv (argv[0] is the function name; $0 stays) */
@@ -413,6 +426,269 @@ int run_function(const char *name, char *const *callargs) {
     for (int i = 0; i < nsave; i++) free(save[i]);
     free(save);
     return st;
+}
+
+/* -------------------------------------------------------- shell aliases --- */
+
+/* bash's textual first-word substitution, kept as a name->value table. The executor
+ * replaces the first word of a simple command with the value and re-parses, so the
+ * value expands at USE time and recursion (an alias whose value names another alias)
+ * terminates through the executor's depth guard. */
+
+typedef struct Alias { char *name; char *value; struct Alias *next; } Alias;
+static Alias *g_aliases = NULL;
+int g_alias_depth = 0; /* the executor's re-entry guard: an alias loop ends after 16 hops */
+
+void alias_add(const char *name, const char *value) {
+    for (Alias *a = g_aliases; a; a = a->next)
+        if (!strcmp(a->name, name)) {
+            char *v = wish_strdup(value);
+            free(a->value);
+            a->value = v;
+            return;
+        }
+    Alias *a = (Alias *)calloc(1, sizeof(Alias));
+    if (!a) { fputs("wish: out of memory\n", stderr); exit(2); }
+    a->name = wish_strdup(name);
+    a->value = wish_strdup(value);
+    a->next = g_aliases;
+    g_aliases = a;
+}
+
+const char *alias_lookup(const char *name) {
+    for (Alias *a = g_aliases; a; a = a->next)
+        if (!strcmp(a->name, name)) return a->value;
+    return NULL;
+}
+
+int alias_remove(const char *name) {
+    for (Alias **p = &g_aliases; *p; p = &(*p)->next)
+        if (!strcmp((*p)->name, name)) {
+            Alias *dead = *p;
+            *p = dead->next;
+            free(dead->name);
+            free(dead->value);
+            free(dead);
+            return 1;
+        }
+    return 0;
+}
+
+/* one value inside '...' for a re-parseable alias line, printed */
+static void put_quoted_stdout(const char *v) {
+    putchar('\'');
+    for (const char *q = v; *q; q++) {
+        if (*q == '\'') fputs("'\\''", stdout);
+        else putchar(*q);
+    }
+    putchar('\'');
+}
+
+void wish_quote_word(Buf *out, const char *s) {
+    if (!strpbrk(s, " \t\n\r;|&<>()$\"'\\*?[]#~")) { buf_puts(out, s); return; } /* plain words stay bare */
+    buf_puts(out, "'");
+    for (const char *q = s; *q; q++) {
+        if (*q == '\'') buf_puts(out, "'\\''");
+        else buf_putc(out, *q);
+    }
+    buf_puts(out, "'");
+}
+
+int bi_alias(char **argv) {
+    if (!argv[1]) { /* no arguments: list every definition in bash's shape */
+        for (Alias *a = g_aliases; a; a = a->next) {
+            printf("alias %s=", a->name);
+            put_quoted_stdout(a->value);
+            putchar('\n');
+        }
+        return 0;
+    }
+    int rc = 0;
+    for (int i = 1; argv[i]; i++) {
+        const char *eq = strchr(argv[i], '=');
+        if (!eq || eq == argv[i]) {
+            const char *v = alias_lookup(argv[i]);
+            if (v) { printf("alias %s=", argv[i]); put_quoted_stdout(v); putchar('\n'); }
+            else { fprintf(stderr, "wish: alias: %s: not found\n", argv[i]); rc = 1; }
+            continue;
+        }
+        size_t nl = (size_t)(eq - argv[i]);
+        char nm[128];
+        if (nl >= sizeof nm) {
+            fprintf(stderr, "wish: alias: %s: not a valid name\n", argv[i]);
+            rc = 1;
+            continue;
+        }
+        memcpy(nm, argv[i], nl);
+        nm[nl] = 0;
+        if (!wish_is_name(nm)) { /* the name part alone (the word still holds =value) */
+            fprintf(stderr, "wish: alias: %s: not a valid name\n", argv[i]);
+            rc = 1;
+            continue;
+        }
+        alias_add(nm, eq + 1);
+    }
+    return rc;
+}
+
+int bi_unalias(char **argv) {
+    int all = 0, rc = 0, i = 1;
+    for (; argv[i]; i++) {
+        if (!strcmp(argv[i], "-a")) all = 1;
+        else if (!strcmp(argv[i], "--")) { i++; break; }
+        else if (argv[i][0] == '-' && argv[i][1]) {
+            fprintf(stderr, "wish: unalias: %s: unknown option\n", argv[i]);
+            return 2;
+        } else break;
+    }
+    if (all) {
+        while (g_aliases) alias_remove(g_aliases->name);
+        return 0;
+    }
+    if (!argv[i]) {
+        fputs("wish: unalias: usage: unalias [-a] name [name ...]\n", stderr);
+        return 2;
+    }
+    for (; argv[i]; i++)
+        if (!alias_remove(argv[i])) { fprintf(stderr, "wish: unalias: %s: not found\n", argv[i]); rc = 1; }
+    return rc;
+}
+
+/* --------------------------------------------------------------- history --- */
+
+int bi_history(char **argv) {
+    int n = wish_history_count();
+    int from = 0;
+    if (argv[1]) {
+        char *e = NULL;
+        long v = strtol(argv[1], &e, 10);
+        if (e && !*e && v > 0 && n > (int)v) from = n - (int)v;
+    }
+    for (int i = from; i < n; i++) {
+        const char *line = wish_history_get(i);
+        if (line) printf("%5d  %s\n", i + 1, line);
+    }
+    return 0;
+}
+
+/* -------------------------------------------------------------- getopts --- */
+
+/* the bash option-parsing loop. State: OPTIND (the index of the word being scanned,
+ * 1-based, a shell variable the user may reset) and the in-word flag offset, which bash
+ * keeps privately and wish keeps static beside the last OPTIND it saw — the offset only
+ * survives while OPTIND names the same word, so a user's reset (or a second loop)
+ * restarts the scan honestly. The rc/name/OPTARG behaviour was probed against bash 5.2:
+ * an option or an error returns 0 (name '?', or ':' in silent mode with OPTARG = the
+ * option char), the end of the options returns 1. $0 prefixes the diagnostics. */
+static int g_getopts_off = 0;  /* the flag position inside the current word, 0 = fresh */
+static long g_getopts_word = 0; /* the OPTIND the offset belongs to */
+
+int bi_getopts(char **argv) {
+    if (!argv[1] || !argv[2]) {
+        fputs("wish: getopts: usage: getopts optstring name [arg ...]\n", stderr);
+        return 2;
+    }
+    const char *spec = argv[1];
+    int silent = spec[0] == ':';
+    const char *letters = silent ? spec + 1 : spec;
+    const char *name = argv[2];
+    char **items = &argv[3];
+    int explicit_args = argv[3] != NULL;
+    int nitems = 0;
+    while (items && items[nitems]) nitems++;
+
+    long optind = 1;
+    const char *oi = shell_getenv("OPTIND");
+    if (oi && *oi) {
+        char *e = NULL;
+        long v = strtol(oi, &e, 10);
+        if (e && !*e && v >= 1) optind = v;
+    }
+    if (optind != g_getopts_word) { /* a new word (or the user's reset): scan it from the first flag */
+        g_getopts_off = 0;
+        g_getopts_word = optind;
+    }
+#define G_SETOPTIND(v) do { char nb_[32]; snprintf(nb_, sizeof nb_, "%ld", (long)(v)); shell_setenv("OPTIND", nb_); g_getopts_word = (long)(v); } while (0)
+
+    for (;;) {
+        const char *w;
+        if (explicit_args) w = (optind <= nitems) ? items[optind - 1] : NULL;
+        else w = (optind < g_ctx.nargs) ? g_ctx.args[optind] : NULL;
+        if (!w) {
+            G_SETOPTIND(optind);
+            shell_setenv(name, "?");
+            return 1; /* no more words: done */
+        }
+        if (g_getopts_off == 0) {
+            if (w[0] != '-' || w[1] == 0) {
+                G_SETOPTIND(optind);
+                shell_setenv(name, "?");
+                return 1; /* a plain word or a bare - ends the options */
+            }
+            if (w[1] == '-' && w[2] == 0) { /* -- ends the options */
+                G_SETOPTIND(optind + 1);
+                shell_setenv(name, "?");
+                return 1;
+            }
+            g_getopts_off = 1;
+        }
+        char c = w[g_getopts_off];
+        if (c == 0) { /* this word is used up: the next one may carry more flags */
+            G_SETOPTIND(optind + 1);
+            g_getopts_off = 0;
+            continue;
+        }
+        g_getopts_off++;
+        const char *hitspec = strchr(letters, c);
+        char cs[2] = { c, 0 };
+        if (!hitspec) {
+            if (!silent) {
+                fprintf(stderr, "%s: illegal option -- %c\n", g_ctx.nargs > 0 ? g_ctx.args[0] : "wish", c);
+                shell_setenv(name, "?");
+            } else {
+                /* bash's silent rule (probed): the name carries the offending letter itself,
+                 * OPTARG stays unset */
+                shell_setenv(name, cs);
+            }
+            if (w[g_getopts_off] == 0) { G_SETOPTIND(optind + 1); g_getopts_off = 0; }
+            return 0;
+        }
+        if (hitspec[1] == ':') {
+            const char *rest = w + g_getopts_off; /* g_getopts_off already sits past the letter */
+            if (*rest) {
+                shell_setenv("OPTARG", rest);
+                G_SETOPTIND(optind + 1);
+                g_getopts_off = 0;
+            } else {
+                const char *next;
+                if (explicit_args) next = (optind + 1 <= nitems) ? items[optind] : NULL;
+                else next = (optind + 1 < g_ctx.nargs) ? g_ctx.args[optind + 1] : NULL;
+                if (next) {
+                    shell_setenv("OPTARG", next);
+                    G_SETOPTIND(optind + 2);
+                    g_getopts_off = 0;
+                } else {
+                    if (silent) {
+                        shell_setenv(name, ":");
+                        shell_setenv("OPTARG", cs);
+                    } else {
+                        fprintf(stderr, "%s: option requires an argument -- %c\n", g_ctx.nargs > 0 ? g_ctx.args[0] : "wish", c);
+                        shell_setenv(name, "?");
+                    }
+                    G_SETOPTIND(optind + 1);
+                    g_getopts_off = 0;
+                    return 0;
+                }
+            }
+        } else if (w[g_getopts_off] == 0) { /* a flag without a value: the word is used up */
+            G_SETOPTIND(optind + 1);
+            g_getopts_off = 0;
+        }
+        if (hitspec[1] != ':') shell_setenv("OPTARG", ""); /* bash clears OPTARG on a flag option (probed) */
+        shell_setenv(name, cs);
+        return 0;
+    }
+#undef G_SETOPTIND
 }
 
 /* ============================================== the completeness scanner === */

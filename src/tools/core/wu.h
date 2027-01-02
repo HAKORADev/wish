@@ -102,6 +102,8 @@ int wu_touch_file(const char *path);      /* create when missing, bump mtime eit
 typedef struct WuEnt {
     char *name;         /* entry name, not the full path */
     long long size;
+    long long alloc;    /* bytes on disk: st_blocks*512 (POSIX), cluster-rounded (Windows);
+                         * du speaks GNU disk-usage, ls keeps printing size */
     long long mtime;    /* seconds since the epoch, local rendering is the caller's job */
     int isdir;
     int readonly;
@@ -114,9 +116,13 @@ void wu_free_ents(WuEnt *e, int count);
 /* malloc'd "a/b" (POSIX) or "a\b" (Windows); NULL only when out of memory */
 char *wu_path_join(const char *a, const char *b);
 
-/* stats one path into a WuEnt; dispname is what a listing prints (a "." row keeps the
- * short name) and is borrowed into e->name — the caller owns that storage, not WuEnt */
+/* stats one path into a WuEnt (with wu_alloc_of's disk bytes); 0 ok, -1 missing.
+ * dispname is what a listing prints (a "." row keeps the short name) and is borrowed
+ * into e->name — the caller owns that storage, not WuEnt */
 int wu_stat_ent(const char *path, const char *dispname, WuEnt *e);
+/* the bytes a path takes ON DISK (GNU du's measure): st_blocks*512 on POSIX, the
+ * cluster-rounded size on Windows */
+long long wu_alloc_of(const char *path, long long size, int isdir);
 
 /* guards shared by rm and find -delete: an operand that is . or .. in its last component,
  * and a filesystem root ("/", "\\", "C:", "C:\\") */
