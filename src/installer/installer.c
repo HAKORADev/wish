@@ -1,17 +1,21 @@
-/* installer.c — the wish setup binary (native C, Win32, no dependencies).
+/* installer.c — wish-install.exe, the one download (native C, Win32, no dependencies).
  *
- * Run it from the extracted release folder (it sits beside wish.exe, wtools.exe and
- * uninstal.exe). With the embedded requireAdministrator manifest it elevates, then:
- *   1. copies wish.exe + wtools.exe + uninstal.exe into the install directory
+ * ONE binary does everything. The release ships it alone: the built wish.exe rides inside
+ * it, appended behind the installer's own code with a "WSI1" trailer (size + crc32), so
+ * double-clicking the download installs the whole thing. With the embedded
+ * requireAdministrator manifest it elevates, then:
+ *   1. writes wish.exe (from the embedded payload, or from beside the exe in a dev build)
+ *      and a copy of itself as uninstal.exe into the install directory
  *      (C:\Program Files\wish by default, --dir overrides),
- *   2. writes %APPDATA%\wish\wishrc when there is none (the startup script),
- *   3. appends the install directory to the system PATH (the old value is recorded),
+ *   2. writes %APPDATA%\wish\wishrc when there is none (the startup script, embedded here),
+ *   3. appends the install directory to the system PATH,
  *   4. associates .sh with wish under HKCU\Software\Classes (open + icon),
  *   5. pins a Start Menu shortcut,
  *   6. registers an Uninstall entry so Settings > Apps knows wish,
  *   7. writes uninstal.data — the manifest the uninstaller reads back.
- * Everything the installer touches is written down in uninstal.data; the uninstaller
- * removes exactly that list and nothing else.
+ * The uninstaller is the same binary: a copy named uninstal.exe dispatches to the removal
+ * logic, which removes exactly the manifest's list — its PATH edit drops the one wish
+ * folder entry, not a snapshot of the whole PATH.
  *
  * Exit codes: 0 ok, 1 failed (the message says what and why).
  */
@@ -24,11 +28,62 @@
 #define WISH_VERSION "0.5.0"
 
 static char g_dir[MAX_PATH];       /* the install directory            */
-static char g_self[MAX_PATH];      /* where setup.exe lives            */
+static char g_self[MAX_PATH];      /* where wish-install.exe lives     */
+static char g_selfpath[MAX_PATH];  /* its full path (for the self-copy) */
 static char g_shortcut[MAX_PATH];  /* the Start Menu .lnk              */
 static char g_wishrc[MAX_PATH];    /* %APPDATA%\wish\wishrc            */
-static char g_oldpath[32768];      /* PATH before we touched it        */
 static int  g_hklm = 0;            /* system PATH when elevated        */
+
+/* ------------------------------------------------------- embedded payload --- */
+
+static unsigned char *g_payload = NULL;   /* the wish.exe bytes inside this exe */
+static long long g_payload_len = 0;
+
+static unsigned long crc32_of(const unsigned char *p, long long n) {
+    static unsigned long table[256];
+    static int ready = 0;
+    if (!ready) {
+        for (unsigned long i = 0; i < 256; i++) {
+            unsigned long c = i;
+            for (int k = 0; k < 8; k++) c = (c & 1) ? 0xEDB88320UL ^ (c >> 1) : c >> 1;
+            table[i] = c;
+        }
+        ready = 1;
+    }
+    unsigned long crc = 0xFFFFFFFFUL;
+    for (long long i = 0; i < n; i++) crc = table[(crc ^ p[i]) & 0xFF] ^ (crc >> 8);
+    return crc ^ 0xFFFFFFFFUL;
+}
+
+/* the trailer sits in the last 24 bytes: "WSI1" | u64 size | u32 crc32 | u32 pad */
+static void load_embedded(void) {
+    HANDLE f = CreateFileA(g_selfpath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return;
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(f, &sz) || sz.QuadPart < 48) { CloseHandle(f); return; }
+    LARGE_INTEGER off; off.QuadPart = sz.QuadPart - 24;
+    if (!SetFilePointerEx(f, off, NULL, FILE_BEGIN)) { CloseHandle(f); return; }
+    unsigned char tail[24];
+    DWORD got = 0;
+    if (!ReadFile(f, tail, 24, &got, NULL) || got != 24 || memcmp(tail, "WSI1", 4)) { CloseHandle(f); return; }
+    long long plen;
+    memcpy(&plen, tail + 4, 8);
+    unsigned long crc;
+    memcpy(&crc, tail + 12, 4);
+    if (plen <= 0 || plen > sz.QuadPart - 48 || plen > (64LL << 20)) { CloseHandle(f); return; }
+    unsigned char *buf = (unsigned char *)malloc((size_t)plen);
+    if (!buf) { CloseHandle(f); return; }
+    off.QuadPart = sz.QuadPart - 24 - plen;
+    if (!SetFilePointerEx(f, off, NULL, FILE_BEGIN) ||
+        !ReadFile(f, buf, (DWORD)plen, &got, NULL) || got != (DWORD)plen) {
+        free(buf); CloseHandle(f); return;
+    }
+    CloseHandle(f);
+    if (crc32_of(buf, plen) != crc) { free(buf); return; } /* a truncated download: fall back */
+    if (plen < 2 || buf[0] != 'M' || buf[1] != 'Z') { free(buf); return; } /* not an exe */
+    g_payload = buf;
+    g_payload_len = plen;
+}
 
 /* ---------------------------------------------------------------- helpers --- */
 
@@ -53,6 +108,9 @@ static void path_join(char *out, size_t n, const char *dir, const char *name) {
     _snprintf(out, n, "%s\\%s", dir, name);
     out[n - 1] = 0;
 }
+
+/* the uninstaller is the same binary; the exe name dispatches (uninstaller.c) */
+int uninstall_main(int argc, char **argv);
 
 static BOOL is_admin(void) {
     BOOL r = FALSE;
@@ -130,7 +188,8 @@ static void make_shortcut(const char *dir) {
     link->lpVtbl->Release(link);
 }
 
-/* the startup script written once (a missing or user-edited file is never overwritten) */
+/* the startup script written once (a missing or user-edited file is never overwritten);
+ * PROMPT_SHOW_USER stays off unless the user asks for it — the quiet prompt is the default */
 static const char *WISHRC_TEXT =
     "# wishrc - wish reads this file once at startup, before the first prompt.\n"
     "# It is a plain wish script: anything you can type at the prompt works here.\n"
@@ -138,7 +197,13 @@ static const char *WISHRC_TEXT =
     "# a couple of aliases worth keeping\n"
     "alias ll='ls -l'\n"
     "alias la='ls -la'\n"
-    "alias ..='cd ..'\n";
+    "alias ..='cd ..'\n"
+    "\n"
+    "# the prompt shows the working directory only; uncomment to see user@host in front\n"
+    "# PROMPT_SHOW_USER=1\n"
+    "\n"
+    "# your own tool folders, the bash way:\n"
+    "# export PATH=\"$PATH:/c/your/tools\"\n";
 
 static void write_wishrc(void) {
     char appdata[MAX_PATH];
@@ -165,8 +230,6 @@ static void set_path(void) {
     char cur[32768];
     LONG rc = reg_get(root, envkey, "Path", cur, sizeof cur);
     if (rc != ERROR_SUCCESS) cur[0] = 0;
-    _snprintf(g_oldpath, sizeof g_oldpath, "%s", cur);
-    g_oldpath[sizeof g_oldpath - 1] = 0;
 
     /* already present? a case-insensitive substring scan with separator checks */
     const char *p = cur;
@@ -233,37 +296,58 @@ static void register_uninstall(void) {
 }
 
 static void copy_payload(const char *name, char *dst, size_t dn) {
-    char src[MAX_PATH];
-    path_join(src, sizeof src, g_self, name);
     char target[MAX_PATH];
     path_join(target, sizeof target, g_dir, name);
-    if (GetFileAttributesA(src) == INVALID_FILE_ATTRIBUTES)
-        die("missing payload file (run setup.exe from the extracted release folder)", name);
-    if (!CopyFileA(src, target, FALSE))
-        die("could not copy into the install directory", target);
+    if (g_payload && !strcmp(name, "wish.exe")) {
+        /* the release shape: the exe rides inside this download */
+        HANDLE f = CreateFileA(target, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        if (f == INVALID_HANDLE_VALUE) die("could not write into the install directory", target);
+        DWORD wrote = 0;
+        WriteFile(f, g_payload, (DWORD)g_payload_len, &wrote, NULL);
+        CloseHandle(f);
+        if (wrote != (DWORD)g_payload_len) die("short write", target);
+    } else {
+        /* the dev shape: the files sit beside the installer */
+        char src[MAX_PATH];
+        path_join(src, sizeof src, g_self, name);
+        if (GetFileAttributesA(src) == INVALID_FILE_ATTRIBUTES)
+            die("missing payload file (build with the release workflow, or place the exe beside the installer)", name);
+        if (!CopyFileA(src, target, FALSE))
+            die("could not copy into the install directory", target);
+    }
     if (dst) { _snprintf(dst, dn, "%s", target); dst[dn - 1] = 0; }
     manifest("file", target);
 }
 
 int main(int argc, char **argv) {
+    if (!GetModuleFileNameA(NULL, g_selfpath, sizeof g_selfpath)) die("cannot locate the installer", NULL);
+    /* one binary, two jobs: a copy named uninstal.exe removes, everything else installs */
+    {
+        const char *b = strrchr(g_selfpath, '\\');
+        b = b ? b + 1 : g_selfpath;
+        if (_strnicmp(b, "uninstal", 8) == 0) return uninstall_main(argc, argv);
+    }
+    _snprintf(g_self, sizeof g_self, "%s", g_selfpath);
+    g_self[sizeof g_self - 1] = 0;
+    dir_of(g_self, g_self, sizeof g_self);
+    load_embedded();
+
     const char *argdir = NULL;
     int quiet = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--dir") && i + 1 < argc) argdir = argv[++i];
         else if (!strcmp(argv[i], "--quiet")) quiet = 1;
-        else if (!strcmp(argv[i], "--version") || !strcmp(argv[i], "-v")) { puts("wish setup " WISH_VERSION); return 0; }
+        else if (!strcmp(argv[i], "--version") || !strcmp(argv[i], "-v")) { puts("wish installer " WISH_VERSION); return 0; }
         else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
-            puts("wish setup " WISH_VERSION);
-            puts("usage: setup [--dir DIR] [--quiet]");
-            puts("  installs wish.exe + wtools.exe into DIR (default: Program Files\\wish),");
+            puts("wish installer " WISH_VERSION);
+            puts("usage: wish-install [--dir DIR] [--quiet]");
+            puts("  installs wish.exe into DIR (default: Program Files\\wish),");
             puts("  writes the wishrc, adds the folder to PATH, associates .sh, and");
-            puts("  writes uninstal.data + uninstal.exe for the clean removal.");
+            puts("  writes uninstal.data + uninstal.exe (a copy of this exe) for the");
+            puts("  clean removal. The exe ships inside this file.");
             return 0;
         } else die("unknown argument", argv[i]);
     }
-
-    if (!GetModuleFileNameA(NULL, g_self, sizeof g_self)) die("cannot locate setup.exe", NULL);
-    dir_of(g_self, g_self, sizeof g_self);
 
     g_hklm = is_admin();
     if (argdir) {
@@ -297,12 +381,17 @@ int main(int argc, char **argv) {
     manifest("systempath", g_hklm ? "1" : "0");
 
     copy_payload("wish.exe", NULL, 0);
-    copy_payload("wtools.exe", NULL, 0);
-    copy_payload("uninstal.exe", NULL, 0);
+    /* the uninstaller is this exe itself, copied under its uninstall name */
+    {
+        char target[MAX_PATH];
+        path_join(target, sizeof target, g_dir, "uninstal.exe");
+        if (!CopyFileA(g_selfpath, target, FALSE))
+            die("could not copy the uninstaller into the install directory", target);
+        manifest("file", target);
+    }
 
     write_wishrc();
     set_path();
-    manifest("oldpath", g_oldpath);
     CoInitialize(NULL);
     make_shortcut(g_dir);
     set_association();
@@ -312,7 +401,7 @@ int main(int argc, char **argv) {
     CoUninitialize();
 
     if (!quiet) {
-        printf("  wish.exe, wtools.exe, uninstal.exe  copied\n");
+        printf("  wish.exe, uninstal.exe            copied\n");
         printf("  PATH                                 %s\n", g_hklm ? "(system, appended)" : "(user, appended)");
         printf("  .sh                                  opens with wish\n");
         printf("  wishrc                               %s\n", g_wishrc[0] ? g_wishrc : "(left as is)");

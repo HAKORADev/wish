@@ -1,11 +1,12 @@
-/* uninstaller.c — the wish removal binary (native C, Win32, no dependencies).
+/* uninstaller.c — the wish removal logic (native C, Win32, no dependencies).
  *
- * Lives in the install directory beside uninstal.data (the manifest setup.exe wrote).
- * Run it directly or through Settings > Apps. It removes exactly what the manifest
+ * It is the same binary as the installer: a copy of wish-install.exe named uninstal.exe
+ * dispatches here (the exe name decides). It lives in the install directory beside
+ * uninstal.data (the manifest the installer wrote) and removes exactly what the manifest
  * lists — the executables, the Start Menu shortcut, the .sh association (only when the
- * keys still point at wish), the PATH entry, the wishrc and the Uninstall registry
- * entry — then schedules its own file for deletion at reboot (a running exe cannot
- * delete itself) and removes the install directory when it ends up empty.
+ * keys still point at wish), the wish folder's PATH entry, the wishrc and the Uninstall
+ * registry entry — then schedules its own file for deletion at reboot (a running exe
+ * cannot delete itself) and removes the install directory when it ends up empty.
  *
  * Exit codes: 0 ok (a --quiet removal is silent), 1 failed (the message says what).
  */
@@ -151,12 +152,12 @@ static void unset_association(void) {
     say("association .sh removed", NULL);
 }
 
-int main(int argc, char **argv) {
+int uninstall_main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--quiet")) g_quiet = 1;
         else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
             puts("wish uninstall - removes everything the installer wrote (see uninstal.data)");
-            puts("usage: uninstall [--quiet]");
+            puts("usage: uninstal [--quiet]");
             return 0;
         }
     }

@@ -9,7 +9,8 @@
  * POSIX path (the host replica build): fork/exec/pipe, builtins inside pipelines via fork.
  * No platform code leaks into lex/parse/expand/glob. */
 #include "wish.h"
-#include "../tools/wu_applets.h" /* the applet table, shared with wtools.exe */
+#include "../tools/core/wu_applets.h" /* the applet table, shared with the tools half */
+#include "../tools/core/wu.h"        /* wu_run_applet: the applets compile into this exe */
 
 #include <errno.h>
 #include <ctype.h>
@@ -95,7 +96,7 @@ static int bi_cd(char **argv) {
 #else
     if (getcwd(cwd, sizeof cwd)) old = wish_strdup(cwd);
 #endif
-    if (!target) {
+    if (!target || !*target) { /* an empty target (cd "" or an unset $HOME) means home */
         target = getenv("HOME");
         if (!target) { fputs("wish: cd: HOME is not set\n", stderr); free(old); return 1; }
     }
@@ -781,30 +782,15 @@ static char *self_exe_path(void) {
     return wish_utf8(w);
 }
 
-/* The multi-call wtools.exe ships beside wish.exe after the install; the full path when the
- * file is really there, NULL otherwise (a portable wish copy without wtools keeps working, it
- * just reports not-found for the applet names). */
-static char *wtools_path(void) {
-    char *self = self_exe_path();
-    if (!self) return NULL;
-    const char *base = self;
-    for (const char *p = self; *p; p++) if (*p == '/' || *p == '\\') base = p + 1;
-    size_t dir = (size_t)(base - self);
-    char *p = (char *)malloc(dir + strlen("wtools.exe") + 1);
-    if (!p) { free(self); return NULL; }
-    memcpy(p, self, dir);
-    strcpy(p + dir, "wtools.exe");
-    free(self);
-    wchar_t *w = wish_utf16(p);
-    if (!w) { free(p); return NULL; }
-    DWORD a = GetFileAttributesW(w);
-    free(w);
-    if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_DIRECTORY)) { free(p); return NULL; }
-    return p;
-}
+/* The applets compile into this exe: when CreateProcess cannot resolve a name that the applet
+ * table knows, the process re-enters itself with --wu and the applet runs in that child with
+ * the stage's stdio already wired. */
 
 static HANDLE open_redirect_file(const char *file, int kind) {
-    wchar_t *w = wish_utf16(file);
+    /* scripts written for Unix say 2>/dev/null: Windows' bit-bucket is NUL */
+    const char *target = file;
+    if (file && !wish_strcasecmp(file, "/dev/null")) target = "NUL";
+    wchar_t *w = wish_utf16(target);
     if (!w) return INVALID_HANDLE_VALUE;
     DWORD access = GENERIC_READ, create = OPEN_EXISTING;
     if (kind == R_OUT || kind == R_OUT2) { access = GENERIC_WRITE; create = CREATE_ALWAYS; }
@@ -844,6 +830,23 @@ static int wait_handle(HANDLE h) {
     GetExitCodeProcess(h, &code);
     CloseHandle(h);
     return (int)code;
+}
+
+/* A { group; } in a pipeline or with redirections: re-enter this exe with --exec-script. */
+static int spawn_group(const char *body, HANDLE in, HANDLE out, HANDLE err) {
+    char *self = self_exe_path();
+    if (!self) return 1;
+    Buf cl; buf_init(&cl);
+    quote_arg(&cl, self);
+    buf_puts(&cl, " --exec-script ");
+    quote_arg(&cl, body);
+    char *line = buf_take(&cl);
+    DWORD pid = 0;
+    HANDLE h = spawn_one(line, in, out, err, &pid);
+    free(line);
+    free(self);
+    if (!h) return 1;
+    return wait_handle(h);
 }
 
 /* A builtin in a pipeline or with redirections: re-enter this exe with --exec. */
@@ -1096,7 +1099,7 @@ static int exec_pipeline_win(Cmd *cmds, int bg) {
         SetHandleInformation(err, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
 
         /* pure assignment segment: the variables stay (bash's NAME=value line) */
-        if (pure[i] && n == 1 && !c->redirs) {
+        if (pure[i] && n == 1 && !c->redirs && !c->group) {
             int errst = 0;
             for (size_t k = 0; k < assigns[i].n; k++) {
                 char *a = assigns[i].v[k];
@@ -1109,6 +1112,20 @@ static int exec_pipeline_win(Cmd *cmds, int bg) {
             return errst;
         }
 
+        /* a { group; } runs its body through the compound layer; with pipes or redirections
+         * it re-enters this exe as --exec-script, the builtin child trick (Windows: no fork) */
+        else if (c->group) {
+            AssignSave sv[32];
+            int na = apply_assigns(&assigns[i], sv, 32);
+            if (n == 1 && !in_open && !out_open && !err_open && !dup21) {
+                status = run_text_x(c->group); /* stdio untouched: in-process is exact */
+                fflush(stdout);
+                fflush(stderr);
+            } else {
+                status = spawn_group(c->group, in, out, err);
+            }
+            restore_assigns(sv, na);
+        }
         /* a [[ ]] runs in-process: it prints nothing, so the pipe wiring is untouched */
         if (c->dbl) {
             status = dbl_bracket_eval(c->argv);
@@ -1152,21 +1169,22 @@ static int exec_pipeline_win(Cmd *cmds, int bg) {
             }
             DWORD pid = 0;
             HANDLE h = spawn_one(line, in, out, err, &pid);
-            if (!h && argvs[i][0] && wu_applet_id_of_arg0(argvs[i][0]) >= 0) {
-                /* the wave-1 tools: an applet name CreateProcess could not resolve rides the
-                 * wtools.exe beside us before the "command not found" line */
+            if (!h && argvs[i][0] && wu_applet_id(argvs[i][0]) >= 0) {
+                /* the applet names CreateProcess could not resolve run from inside this exe:
+                 * re-enter with --wu so the stage's pipes and redirections stay intact */
                 DWORD e = GetLastError();
                 if (e == 2 || e == 3 /* FILE_NOT_FOUND / PATH_NOT_FOUND */) {
-                    char *wu = wtools_path();
-                    if (wu) {
-                        Buf cl;
-                        buf_init(&cl);
-                        quote_arg(&cl, wu);
-                        for (int a = 0; argvs[i][a]; a++) { buf_putc(&cl, ' '); quote_arg(&cl, argvs[i][a]); }
-                        char *line2 = buf_take(&cl);
+                    char *selfp = self_exe_path();
+                    if (selfp) {
+                        Buf cl2;
+                        buf_init(&cl2);
+                        quote_arg(&cl2, selfp);
+                        buf_puts(&cl2, " --wu");
+                        for (int a = 0; argvs[i][a]; a++) { buf_putc(&cl2, ' '); quote_arg(&cl2, argvs[i][a]); }
+                        char *line2 = buf_take(&cl2);
                         h = spawn_one(line2, in, out, err, &pid);
                         free(line2);
-                        free(wu);
+                        free(selfp);
                     }
                 }
             }
@@ -1400,44 +1418,8 @@ static int wait_child(pid_t pid) {
     return 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 1);
 }
 
-/* Where a cd-independent wtools retry can find the multi-call exe, POSIX side: the exe's own
- * folder first (procfs is exact even after a PATH exec), then argv[0]'s folder, then the
- * legacy cwd copy. NULL when none of the three exists — the honest not-found follows. */
-static char *posix_wtools_beside(const char *argv0) {
-    char self[4096];
-    ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
-    if (n > 0) {
-        self[n] = 0;
-        char *cut = strrchr(self, '/');
-        if (cut) {
-            size_t dirlen = (size_t)(cut - self) + 1;
-            char *p = (char *)malloc(dirlen + sizeof "wtools");
-            if (p) {
-                memcpy(p, self, dirlen);
-                strcpy(p + dirlen, "wtools");
-                if (access(p, X_OK) == 0) return p;
-                free(p);
-            }
-        }
-    }
-    if (argv0 && strchr(argv0, '/')) {
-        const char *cut = strrchr(argv0, '/');
-        size_t dirlen = (size_t)(cut - argv0) + 1;
-        char *p = (char *)malloc(dirlen + sizeof "wtools");
-        if (p) {
-            memcpy(p, argv0, dirlen);
-            strcpy(p + dirlen, "wtools");
-            if (access(p, X_OK) == 0) return p;
-            free(p);
-        }
-    }
-    if (access("wtools", X_OK) == 0) {
-        char *p = (char *)malloc(sizeof "wtools");
-        if (p) strcpy(p, "wtools");
-        return p;
-    }
-    return NULL;
-}
+/* Where the in-process applet fallback answers, POSIX side: the fork child runs the applet
+ * directly (no forkless complications, and cd cannot strand it — the code rides in the exe). */
 
 static int exec_pipeline_posix(Cmd *cmds, int bg) {
     int n = 0;
@@ -1478,7 +1460,7 @@ static int exec_pipeline_posix(Cmd *cmds, int bg) {
         if (!last && pipe(pfd) < 0) { fputs("wish: pipe failed\n", stderr); status = 1; break; }
 
         /* pure assignment segment: the variables stay */
-        if (pure[i] && n == 1 && !c->redirs) {
+        if (pure[i] && n == 1 && !c->redirs && !c->group) {
             int errst = 0;
             for (size_t k = 0; k < assigns[i].n; k++) {
                 char *a = assigns[i].v[k];
@@ -1489,6 +1471,17 @@ static int exec_pipeline_posix(Cmd *cmds, int bg) {
             if (!last) close(pfd[1]);
             status = errst;
             break;
+        }
+
+        /* a { group; } runs in-process when it owns no pipes (fork covers the rest) */
+        if (c->group && n == 1 && !c->redirs) {
+            AssignSave sv[32];
+            int na = apply_assigns(&assigns[i], sv, 32);
+            status = run_text_x(c->group, NULL);
+            restore_assigns(sv, na);
+            free_argv(argvs[i]);
+            argvs[i] = NULL;
+            continue;
         }
 
         /* a [[ ]] runs in-process: it prints nothing, so the pipe wiring is untouched */
@@ -1534,6 +1527,12 @@ static int exec_pipeline_posix(Cmd *cmds, int bg) {
             if (!last) { close(pfd[0]); dup2(pfd[1], 1); close(pfd[1]); }
             int saved[3];
             if (apply_redirects(c, saved)) _exit(1);
+            if (c->group) { /* a group as a pipeline stage: fork gives it a private state */
+                int st = run_text_x(c->group, NULL);
+                fflush(stdout);
+                fflush(stderr);
+                _exit(st > 255 ? 255 : st < 0 ? 0 : st);
+            }
             if (!argvs[i][0]) _exit(127);
             if (builtin_id(argvs[i][0])) _exit(run_builtin_argv(argvs[i]));
             if (func_body(argvs[i][0])) {
@@ -1541,23 +1540,15 @@ static int exec_pipeline_posix(Cmd *cmds, int bg) {
                 _exit(st > 255 ? 255 : st < 0 ? 0 : st);
             }
             execvp(argvs[i][0], argvs[i]);
-            if (errno == ENOENT && wu_applet_id_of_arg0(argvs[i][0]) >= 0) {
-                /* the wave-1 tools ship as wtools beside wish; the retry looks beside the
-                 * exe (and then the cwd copy), so `cd` does not strand the fallback */
-                char *wu = posix_wtools_beside(argvs[i][0]);
-                if (wu) {
-                    int k = 0;
-                    while (argvs[i][k]) k++;
-                    char **nv = (char **)malloc((size_t)(k + 2) * sizeof(char *));
-                    if (nv) {
-                        nv[0] = wu;
-                        for (int a = 0; a < k; a++) nv[a + 1] = argvs[i][a];
-                        nv[k + 1] = NULL;
-                        execv(wu, nv);
-                        free(nv);
-                    }
-                    free(wu);
-                }
+            if (errno == ENOENT && argvs[i][0] && wu_applet_id(argvs[i][0]) >= 0) {
+                /* the applets compile into this exe: the fork child runs the one the PATH
+                 * had no answer for, with the stage's stdio already wired */
+                int ac = 0;
+                while (argvs[i][ac]) ac++;
+                int st = wu_run_applet(argvs[i][0], ac, argvs[i]);
+                fflush(stdout);
+                fflush(stderr);
+                _exit(st > 255 ? 255 : st < 0 ? 0 : st);
             }
             fprintf(stderr, "wish: %s: %s\n", argvs[i][0], errno == ENOENT ? "command not found" : "cannot start");
             _exit(errno == ENOENT ? 127 : 126);

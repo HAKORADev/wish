@@ -54,7 +54,7 @@ static void wu_applet_base(const char *arg0, char *out, size_t outn) {
     out[n] = 0;
 }
 
-static int wu_applet_id_of_arg0(const char *arg0) {
+static inline int wu_applet_id_of_arg0(const char *arg0) {
     char base[64];
     wu_applet_base(arg0, base, sizeof base);
     return wu_applet_id(base);

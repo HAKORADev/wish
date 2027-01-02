@@ -1,6 +1,6 @@
-# Builds and tests every push and pull request. The Windows job compiles the shell,
-# the tools and the installer; the Linux job proves the POSIX half and runs the full
-# test harness. Both jobs run the 285-check unit suite.
+# Builds and tests every push and pull request. Both jobs compile the one exe (the shell
+# with the 40 applets inside), run the two unit suites and the differential battery: every
+# case runs through real bash and through wish, and stdout plus the exit code must match.
 name: ci
 on:
   push:
@@ -16,50 +16,51 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Render the icon assets
-        run: |
-          pip install pillow
-          python scripts/render_assets.py
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build
         run: cmake --build build --config Release --parallel
-      - name: Unit tests (285 checks)
+      - name: Unit suites (the tools 285 + the shell 177 checks)
         run: |
-          ./build/Release/wtools_tests.exe
-      - name: Shell smoke test
+          cmake --build build --config Release --target tools_unit_tests wish_unit_tests
+          ./build/Release/tools_unit_tests.exe
+          ./build/Release/wish_unit_tests.exe
+      - name: Differential battery vs bash
+        shell: bash
         run: |
-          ./build/Release/wish.exe -c 'echo wish works'
-          ./build/Release/wish.exe -c 'a=(one two three); echo "${a[@]:1:2}" | tr -d " "'
-          ./build/Release/wish.exe -c 'echo smoke | sed "s/smoke/ok/"'
+          tests/diff/run.sh
+        env:
+          WISH: ${{ github.workspace }}/build/Release/wish.exe
+          BASH_BIN: C:\Program Files\Git\bin\bash.exe
+      - name: The report one-liner regression
+        shell: bash
+        run: |
+          set -e
+          ./build/Release/wish.exe -c 'for s in "A B" "C"; do case "$s" in "A B") echo AB;; *) echo other;; esac; done' | grep -qx AB
+          ./build/Release/wish.exe -c 'false && { echo yes; } || echo no' | grep -qx no
+          ./build/Release/wish.exe -c 'echo hi | tr h H' | grep -qx Hi
       - name: Installer artifacts exist
         run: |
           if (!(Test-Path ./build/Release/setup.exe)) { throw "setup.exe missing" }
-          if (!(Test-Path ./build/Release/uninstal.exe)) { throw "uninstal.exe missing" }
       - uses: actions/upload-artifact@v4
         with:
           name: wish-windows
           path: |
             build/Release/wish.exe
-            build/Release/wtools.exe
             build/Release/setup.exe
-            build/Release/uninstal.exe
 
   linux:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Render the icon assets
-        run: |
-          pip install pillow
-          python scripts/render_assets.py
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build
         run: cmake --build build --parallel
-      - name: Tests (unit suite + the shell harness)
-        run: ctest --test-dir build --output-on-failure
-      - name: Shell smoke test
+      - name: Unit suites + the differential battery
         run: |
-          ./build/wish -c 'echo wish works on posix too'
-          ./build/wish -c 'set -- a b c; echo "[${@:0}]|[${@:1:2}]"'
+          cmake --build build --target tools_unit_tests wish_unit_tests
+          ctest --test-dir build --output-on-failure
+          tests/diff/run.sh
+        env:
+          WISH: ${{ github.workspace }}/build/wish

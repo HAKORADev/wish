@@ -192,6 +192,17 @@ Tok *lex_line(const char *line) {
             tail->next = tok_new(TK_OUT2); tail = tail->next; p += 2; continue;
         }
 
+        /* a standalone { or } at a word start is bash's reserved word: a brace group token.
+         * Glued braces ({a..e}, echo {}) and braces mid-word stay plain content. */
+        if ((c == '{' || c == '}') && !cur && (p[1] == 0 || strchr(" \t\n;&|<>()", p[1]))) {
+            tail->next = tok_new(c == '{' ? TK_LBRACE : TK_RBRACE);
+            tail = tail->next;
+            tail->spos = p;      /* the group body is the raw text between the two spans */
+            tail->epos = p + 1;
+            p++;
+            continue;
+        }
+
         if (!cur) { cur = word_new(); wb.w = cur; }
 
         if (c == '\'') {

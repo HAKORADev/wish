@@ -1,7 +1,9 @@
 cmake_minimum_required(VERSION 3.15)
 project(wish C)
 
-set(CMAKE_C_STANDARD 11)
+# C23: the newest standard gcc/clang/MSVC ship; -O2 in Release (CMake's default) keeps the
+# REPL and the applets fast without a single non-portable intrinsic
+set(CMAKE_C_STANDARD 23)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
 if(NOT CMAKE_BUILD_TYPE)
@@ -9,15 +11,17 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 if(MSVC)
-  add_compile_options(/W4 /utf-8)
+  add_compile_options(/W4 /utf-8 /O2)
 else()
   add_compile_options(-Wall -Wextra)
 endif()
 
-# the icon ships as assets/wish.ico — scripts/render_assets.py regenerates it from the
-# SVG when it is missing; the .rc files find it through the assets include path below
+# the icon ships as assets/wish.ico; the .rc files find it through the assets include path
 
 # ---------------------------------------------------------------- the shell ---
+# ONE exe: the shell, the line editor, the highlighter AND the 40 applets. The tools are not
+# a second binary any more — they dispatch in-process, and a piped applet stage re-enters the
+# same exe with --wu (spawn_builtin's trick).
 add_executable(wish
   src/wish/wish_main.c
   src/wish/wish_lex.c
@@ -27,59 +31,167 @@ add_executable(wish
   src/wish/wish_exec.c
   src/wish/wish_glob.c
   src/wish/wish_util.c
-  src/wish/wish_utf.c)
+  src/wish/wish_utf.c
+  src/wish/wish_line.c
+  src/tools/wu_main.c
+  src/tools/core/wu_util.c
+  src/tools/basename.c
+  src/tools/cat.c
+  src/tools/cp.c
+  src/tools/cut.c
+  src/tools/date.c
+  src/tools/df.c
+  src/tools/dirname.c
+  src/tools/du.c
+  src/tools/echo.c
+  src/tools/env.c
+  src/tools/false.c
+  src/tools/find.c
+  src/tools/grep.c
+  src/tools/head.c
+  src/tools/ln.c
+  src/tools/ls.c
+  src/tools/mkdir.c
+  src/tools/mv.c
+  src/tools/nl.c
+  src/tools/printf.c
+  src/tools/pwd.c
+  src/tools/readlink.c
+  src/tools/realpath.c
+  src/tools/rm.c
+  src/tools/rmdir.c
+  src/tools/sed.c
+  src/tools/seq.c
+  src/tools/sleep.c
+  src/tools/sort.c
+  src/tools/stat.c
+  src/tools/tac.c
+  src/tools/tail.c
+  src/tools/tee.c
+  src/tools/touch.c
+  src/tools/tr.c
+  src/tools/true.c
+  src/tools/uniq.c
+  src/tools/wc.c
+  src/tools/which.c
+  src/tools/xargs.c
+  src/tools/yes.c)
+target_include_directories(wish PRIVATE src/tools src/tools/core)
 if(WIN32)
   target_sources(wish PRIVATE src/wish/app.rc)
   target_include_directories(wish PRIVATE ${CMAKE_SOURCE_DIR}/assets)
   target_link_libraries(wish PRIVATE user32 shell32 ole32)
 endif()
 
-# --------------------------------------------------------- the tools binary ---
-add_executable(wtools
-  src/tools/wu_main.c
-  src/tools/wu_text.c
-  src/tools/wu_fs.c
-  src/tools/wu_wave2.c
-  src/tools/wu_wave3.c
-  src/tools/wu_wave4.c
-  src/tools/wu_wave5.c
-  src/wish/wish_utf.c)
-target_include_directories(wtools PRIVATE src/wish)
-if(WIN32)
-  target_sources(wtools PRIVATE src/tools/app.rc)
-  target_include_directories(wtools PRIVATE ${CMAKE_SOURCE_DIR}/assets)
-  target_link_libraries(wtools PRIVATE user32 shell32 ole32)
-endif()
-
-# --------------------------------------------------------------- the tests ----
-add_executable(wtools_tests
-  src/tools/wu_tests.c
-  src/tools/wu_text.c
-  src/tools/wu_fs.c
-  src/tools/wu_wave2.c
-  src/tools/wu_wave3.c
-  src/tools/wu_wave4.c
-  src/tools/wu_wave5.c
-  src/wish/wish_utf.c)
-target_include_directories(wtools_tests PRIVATE src/wish)
-
+# ------------------------------------------------------------------ tests ----
+# The test suites are NOT part of the shipped exe: they build on demand (ctest / the CI's
+# test step) and link the same sources, so a check cannot bloat the binary.
 enable_testing()
-add_test(NAME wtools_unit COMMAND wtools_tests)
 
-if(UNIX)
-  # the shell's own harness speaks fork/waitpid, so it runs on POSIX only
-  add_executable(wish_tests
-    src/wish/wish_tests.c
-    src/wish/wish_lex.c
-    src/wish/wish_parse.c
-    src/wish/wish_expand.c
-    src/wish/wish_ctrl.c
-    src/wish/wish_exec.c
-    src/wish/wish_glob.c
-    src/wish/wish_util.c
-    src/wish/wish_utf.c)
-  add_test(NAME wish_unit COMMAND wish_tests)
-endif()
+add_executable(wish_unit_tests EXCLUDE_FROM_ALL
+  src/wish/wish_tests.c
+  src/wish/wish_lex.c
+  src/wish/wish_parse.c
+  src/wish/wish_expand.c
+  src/wish/wish_ctrl.c
+  src/wish/wish_exec.c
+  src/wish/wish_glob.c
+  src/wish/wish_util.c
+  src/wish/wish_utf.c
+  src/wish/wish_line.c
+  src/tools/wu_main.c
+  src/tools/core/wu_util.c
+  src/tools/basename.c
+  src/tools/cat.c
+  src/tools/cp.c
+  src/tools/cut.c
+  src/tools/date.c
+  src/tools/df.c
+  src/tools/dirname.c
+  src/tools/du.c
+  src/tools/echo.c
+  src/tools/env.c
+  src/tools/false.c
+  src/tools/find.c
+  src/tools/grep.c
+  src/tools/head.c
+  src/tools/ln.c
+  src/tools/ls.c
+  src/tools/mkdir.c
+  src/tools/mv.c
+  src/tools/nl.c
+  src/tools/printf.c
+  src/tools/pwd.c
+  src/tools/readlink.c
+  src/tools/realpath.c
+  src/tools/rm.c
+  src/tools/rmdir.c
+  src/tools/sed.c
+  src/tools/seq.c
+  src/tools/sleep.c
+  src/tools/sort.c
+  src/tools/stat.c
+  src/tools/tac.c
+  src/tools/tail.c
+  src/tools/tee.c
+  src/tools/touch.c
+  src/tools/tr.c
+  src/tools/true.c
+  src/tools/uniq.c
+  src/tools/wc.c
+  src/tools/which.c
+  src/tools/xargs.c
+  src/tools/yes.c)  # wish_exec falls back to the in-process applets
+
+target_include_directories(wish_unit_tests PRIVATE src/tools src/tools/core)
+add_test(NAME wish_unit COMMAND wish_unit_tests)
+
+add_executable(tools_unit_tests EXCLUDE_FROM_ALL
+  src/tools/wu_tests.c
+  src/tools/core/wu_util.c
+  src/tools/wu_main.c
+  src/tools/basename.c
+  src/tools/cat.c
+  src/tools/cp.c
+  src/tools/cut.c
+  src/tools/date.c
+  src/tools/df.c
+  src/tools/dirname.c
+  src/tools/du.c
+  src/tools/echo.c
+  src/tools/env.c
+  src/tools/false.c
+  src/tools/find.c
+  src/tools/grep.c
+  src/tools/head.c
+  src/tools/ln.c
+  src/tools/ls.c
+  src/tools/mkdir.c
+  src/tools/mv.c
+  src/tools/nl.c
+  src/tools/printf.c
+  src/tools/pwd.c
+  src/tools/readlink.c
+  src/tools/realpath.c
+  src/tools/rm.c
+  src/tools/rmdir.c
+  src/tools/sed.c
+  src/tools/seq.c
+  src/tools/sleep.c
+  src/tools/sort.c
+  src/tools/stat.c
+  src/tools/tac.c
+  src/tools/tail.c
+  src/tools/tee.c
+  src/tools/touch.c
+  src/tools/tr.c
+  src/tools/true.c
+  src/tools/uniq.c
+  src/tools/wc.c
+  src/tools/which.c
+  src/tools/xargs.c
+  src/tools/yes.c)
+add_test(NAME tools_unit COMMAND tools_unit_tests)
 
 # ------------------------------------------------------ the installer bundle --
 if(WIN32)

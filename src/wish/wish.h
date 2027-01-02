@@ -54,6 +54,8 @@ enum {
     TK_DUP21,   /* 2>&1     */
     TK_HEREDOC, /* <<       */
     TK_HEREDOC_DASH, /* <<- */
+    TK_LBRACE,  /* {  standalone: a brace group opens (bash's reserved word) */
+    TK_RBRACE,  /* }  standalone: the group closes                       */
     TK_EOF
 };
 /* One part of a word: a run of characters with the same quoting rule. P_LITERAL parts (single
@@ -63,7 +65,10 @@ enum {
 #define P_DQUOTE  2
 typedef struct Part { struct Part *next; char *text; int flags; } Part;
 typedef struct Word { Part *head, *tail; int quoted; struct Word *next; } Word;
-typedef struct Tok { int kind; Word *word; struct Tok *next; } Tok;
+typedef struct Tok { int kind; Word *word; struct Tok *next;
+    const char *spos, *epos; /* source span; set for { } only — the group body is the
+                              * raw text between the braces, re-scanned by the executor */
+} Tok;
 
 Tok *lex_line(const char *line); /* token chain ending with TK_EOF; NULL on a lex error */
 void lex_free(Tok *t);
@@ -85,6 +90,8 @@ typedef struct Cmd {
     Redirect *redirs;
     struct Cmd *pipe_next; /* next command of the same pipeline */
     int dbl;               /* the first word was [[ : argv stays unexpanded for the evaluator */
+    char *group;           /* { body; }: the raw body text, run through run_text; when set
+                            * argv stays empty and the command behaves like a compound */
 } Cmd;
 typedef struct Seg {
     Cmd *cmds;      /* the pipeline */
@@ -194,9 +201,16 @@ extern int g_cond_depth;   /* >0 while running an if/while/until head: no errexi
 extern int g_break_depth, g_continue_depth;   /* break / continue N: loop unwinds */
 extern int g_return_flag, g_return_status;   /* return N: function / source unwinds */
 
+/* ---- the interactive line editor (Windows; wish_line.c) ---- */
+char *wish_read_line(const char *prompt, int *aborted); /* malloc'd line; *aborted on Ctrl+C; NULL on EOF */
+void wish_history_add(const char *line);                /* the REPL records each full command */
+void wish_line_shutdown(void);                          /* restore the console modes */
+
 /* runs one command text through the compound layer (scripts, wishrc, source, function
  * bodies, eval, command substitution); returns the status of its last command */
 int run_text(const char *text);
+/* the same loop with pre-collected heredoc bodies; public for the { group } executors */
+int run_text_x(const char *text, Vec *pre_heredocs);
 
 /* runs the value of a command substitution ( $(cmd) / `cmd` ): its stdout, trailing
  * newlines stripped, as a malloc'd string; runs as a subshell (no env leaks out) */

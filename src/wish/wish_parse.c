@@ -28,6 +28,7 @@ static void parse_fail(const char *what) { fprintf(stderr, "wish: %s\n", what); 
 static Cmd *cmd_free_one(Cmd *c) {
     if (!c) return NULL;
     word_free(c->argv);
+    free(c->group);
     Redirect *r = c->redirs;
     while (r) { Redirect *n = r->next; free(r->file); free(r->hd_body); free(r); r = n; }
     Cmd *n = c->pipe_next;
@@ -44,14 +45,50 @@ void seg_free(Seg *s) {
     }
 }
 
+static void parse_argv_add(Cmd *c, Word *w) {
+    if (!c->argv) { c->argv = w; }
+    else { Word *q = c->argv; while (q->next) q = q->next; q->next = w; }
+}
+
 /* Parses one command: words and redirections until a control token. Returns 0 on success.
  * A [[ command keeps going across && and || (they become literal words for the evaluator)
- * until the closing ]] — after it the normal connector rules apply again. */
+ * until the closing ]] — after it the normal connector rules apply again. A standalone {
+ * at a command position opens a brace group: the body is the raw source between the braces
+ * and runs through the compound layer; a brace anywhere else is a plain word (echo }). */
 static int parse_command(Tok **tp, Cmd *c) {
     Tok *t = *tp;
     int dbl_open = 0;
     if (t->kind == TK_WORD && t->word && t->word->head && !strcmp(t->word->head->text, "[[")) dbl_open = 1;
     while (t->kind != TK_EOF) {
+        if (t->kind == TK_LBRACE && !c->argv && !c->group) {
+            /* { body; } — collect to the matching }, keeping the raw source text */
+            if (!t->spos || !*t->spos) { parse_fail("bad { token"); return 1; }
+            const char *body_start = t->spos + 1;
+            int depth = 1;
+            Tok *w = t->next;
+            Tok *close = NULL;
+            while (w && w->kind != TK_EOF) {
+                if (w->kind == TK_LBRACE) depth++;
+                else if (w->kind == TK_RBRACE) { depth--; if (!depth) { close = w; break; } }
+                w = w->next;
+            }
+            if (!close || !close->spos || close->spos < body_start) {
+                parse_fail("a { group needs a matching }"); return 1;
+            }
+            Buf gb; buf_init(&gb);
+            buf_putn(&gb, body_start, (size_t)(close->spos - body_start));
+            c->group = buf_take(&gb);
+            t = close->next;
+            continue; /* trailing redirections (} > f) still attach below */
+        }
+        if (t->kind == TK_LBRACE || t->kind == TK_RBRACE) {
+            /* not at a command position (or a stray }): a plain word, bash's echo } */
+            Word *w = word_new();
+            word_add(w, t->kind == TK_LBRACE ? "{" : "}", P_LITERAL);
+            parse_argv_add(c, w);
+            t = t->next;
+            continue;
+        }
         if (t->kind == TK_WORD) {
             int closes_dbl = 0;
             if (c->dbl && dbl_open && t->word && t->word->head && !strcmp(t->word->head->text, "]]")) closes_dbl = 1;
@@ -150,7 +187,7 @@ static Seg *parse_segment(Tok **tp) {
         Cmd *c = (Cmd *)calloc(1, sizeof(Cmd));
         if (!c) { fputs("wish: out of memory\n", stderr); exit(2); }
         if (parse_command(&t, c)) { free(c); seg_free(s); return NULL; }
-        if (!c->argv && !c->redirs) {
+        if (!c->argv && !c->redirs && !c->group) {
             free(c);
             if (t->kind == TK_PIPE) { parse_fail("unexpected |"); seg_free(s); return NULL; }
             continue; /* tolerate stray separators by skipping empty commands */

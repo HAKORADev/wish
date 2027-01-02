@@ -383,7 +383,7 @@ const char *func_body(const char *name) {
     return NULL;
 }
 
-static int run_text_x(const char *text, Vec *pre_heredocs);
+int run_text_x(const char *text, Vec *pre_heredocs);
 
 /* calls a shell function with the given argv (argv[0] is the function name; $0 stays) */
 int run_function(const char *name, char *const *callargs) {
@@ -836,17 +836,9 @@ static int run_for(const char *text, const char **endp) {
         const char *dow = find_any(p, (const char *[]){ "do", NULL }, &w);
         if (!dow) { vec_free(&values); free(var); fputs("wish: for without do\n", stderr); if (endp) *endp = text + strlen(text); return 2; }
         char *list = slice_trim(p, dow);
-        const char *w2 = list;
-        while (*w2) {
-            while (*w2 == ' ' || *w2 == '\t' || *w2 == '\n') w2++;
-            if (!*w2) break;
-            const char *ws = w2;
-            while (*w2 && *w2 != ' ' && *w2 != '\t' && *w2 != '\n') w2++;
-            Buf one; buf_init(&one);
-            buf_putn(&one, ws, (size_t)(w2 - ws));
-            word_values(one.s, &values);
-            buf_free(&one);
-        }
+        /* the whole list goes through the lexer at once: quoted words stay whole ("A B" is one
+         * item, `&` inside quotes is content), expansions and globs field-split per bash */
+        word_values(list, &values);
         free(list);
         p = dow;
     }
@@ -1303,7 +1295,7 @@ static int exec_chunk(const char *cmd, Vec *pre) {
 }
 
 /* run_text with optional pre-collected heredoc bodies (inherited from an enclosing chunk) */
-static int run_text_x(const char *text, Vec *pre) {
+int run_text_x(const char *text, Vec *pre) {
     int status = 0;
     const char *p = text;
     while (*p) {

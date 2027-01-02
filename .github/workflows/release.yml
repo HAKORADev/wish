@@ -1,10 +1,10 @@
-# The release line: a push to main that changes VERSION (and any code push while the
-# tag for the current VERSION is missing) builds the Windows bundle, pushes the tag and
-# publishes the GitHub release with the notes built from CHANGELOG.md.
+# The release line: push a v* tag, the workflow builds wish.exe and setup.exe on Windows,
+# appends the payload (the "WSI1" trailer the installer reads), verifies the result and
+# publishes the GitHub release with ONE asset: wish-install.exe.
 name: release
 on:
   push:
-    branches: [main]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -15,81 +15,42 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Read the version
-        id: ver
-        shell: bash
-        run: |
-          V=$(tr -d ' \r\n' < VERSION)
-          echo "version=$V" >> $GITHUB_OUTPUT
-          echo "tag=v$V" >> $GITHUB_OUTPUT
-      - name: Skip when the tag already exists
-        id: gate
-        shell: bash
-        run: |
-          if git ls-remote --tags origin "refs/tags/${{ steps.ver.outputs.tag }}" | grep -q "${{ steps.ver.outputs.tag }}"; then
-            echo "exists=yes" >> $GITHUB_OUTPUT
-          else
-            echo "exists=no" >> $GITHUB_OUTPUT
-          fi
-      - name: Render the icon assets
-        if: steps.gate.outputs.exists == 'no'
-        run: |
-          pip install pillow
-          python scripts/render_assets.py
       - name: Configure and build
-        if: steps.gate.outputs.exists == 'no'
         run: |
           cmake -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --config Release --parallel
-      - name: Run the unit suite
-        if: steps.gate.outputs.exists == 'no'
-        run: ./build/Release/wtools_tests.exe
-      - name: Pack the bundle
-        if: steps.gate.outputs.exists == 'no'
+      - name: Unit suites must be green before anything ships
+        run: |
+          cmake --build build --config Release --target tools_unit_tests wish_unit_tests
+          ./build/Release/tools_unit_tests.exe
+          ./build/Release/wish_unit_tests.exe
+      - name: Differential battery vs bash
+        shell: bash
+        run: tests/diff/run.sh
+        env:
+          WISH: ${{ github.workspace }}/build/Release/wish.exe
+          BASH_BIN: C:\Program Files\Git\bin\bash.exe
+      - name: Pack wish-install.exe (setup.exe + the wish.exe payload)
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path stage | Out-Null
-          Copy-Item build/Release/wish.exe stage/
-          Copy-Item build/Release/wtools.exe stage/
-          Copy-Item build/Release/setup.exe stage/
-          Copy-Item build/Release/uninstal.exe stage/
-          Copy-Item config/wishrc stage/
-          Copy-Item README.md stage/
-          Copy-Item LICENSE stage/
-          Compress-Archive -Path stage/* -DestinationPath "wish-${{ steps.ver.outputs.version }}-win-x64.zip" -Force
-      - name: Push the tag
-        if: steps.gate.outputs.exists == 'no'
+          Copy-Item ./build/Release/setup.exe ./wish-install.exe
+          python -c """
+          import struct, zlib
+          exe = open('./build/Release/wish.exe','rb').read()
+          inst = open('./wish-install.exe','rb').read()
+          blob = exe + struct.pack('<4sQII', b'WSI1', len(exe), zlib.crc32(exe) & 0xffffffff, 0)
+          open('./wish-install.exe','wb').write(inst + blob)
+          print('packed', len(blob))
+          """
+      - name: The packed installer answers and carries the payload
+        run: ./wish-install.exe --version
+      - name: Publish the release (one asset)
         shell: bash
         run: |
-          git config user.name "wish-release-bot"
-          git config user.email "actions@github.com"
-          git tag -a "${{ steps.ver.outputs.tag }}" -m "wish ${{ steps.ver.outputs.version }}"
-          git push origin "${{ steps.ver.outputs.tag }}"
-      - name: Extract the release notes from CHANGELOG.md
-        if: steps.gate.outputs.exists == 'no'
-        id: notes
-        shell: bash
+          TAG="${GITHUB_REF_NAME}"
+          NOTES=$(awk '/^## /{f=(index($0,"'"$TAG"'")>0)} f && !/^## /{print} f && /^## /&&++c==2{exit}' CHANGELOG.md)
+          if [ -z "$NOTES" ]; then NOTES="wish $TAG"; fi
+          gh release create "$TAG" --title "wish $TAG" --notes "$NOTES"
+          gh release upload "$TAG" ./wish-install.exe --clobber
         env:
-          WISH_VERSION: ${{ steps.ver.outputs.version }}
-        run: |
-          python -X utf8 - <<'PY'
-          import os, re
-          v = os.environ['WISH_VERSION']
-          text = open('CHANGELOG.md', encoding='utf-8').read()
-          m = re.search(r'^## (' + re.escape(v) + r'.*?)$(.*?)(?=^## |\Z)', text, re.S | re.M)
-          if not m:
-              print('no section found'); raise SystemExit(1)
-          body = m.group(2).strip()
-          open('release_notes.md', 'w', encoding='utf-8').write(body)
-          print(body[:400])
-          PY
-      - name: Publish the release
-        if: steps.gate.outputs.exists == 'no'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.ver.outputs.tag }}
-          name: "wish ${{ steps.ver.outputs.version }} — the first release"
-          body_path: release_notes.md
-          files: wish-${{ steps.ver.outputs.version }}-win-x64.zip
-          draft: false
-          prerelease: false
+          GH_TOKEN: ${{ github.token }}

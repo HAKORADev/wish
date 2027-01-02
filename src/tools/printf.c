@@ -1,32 +1,41 @@
-/* wu_wave5.c — round 32's applet: printf, the GNU coreutils /usr/bin/printf shape.
- *
- * The engine follows the probed coreutils behaviour on this host (the round-32 battery
- * recomputes its expectations LIVE from /usr/bin/printf, so every diff below is GNU's own
- * output for the same input):
- *   - argv[1] is always the FORMAT (even when it starts with '-'); "--" is skipped, -v is
- *     not supported (a separate process cannot assign a shell variable — honest scope).
- *   - the format repeats over the remaining arguments, POSIX style; missing arguments
- *     expand empty for %s and 0 for numbers.
- *   - format escapes: \\ \" \' \a \b \f \n \r \t \v \e, \0NNN / \NNN octal (up to three
- *     digits), \xHH hex (up to two digits); an unknown escape prints the backslash and
- *     the character (GNU's behaviour). \c stops the output entirely (format and %b alike).
- *   - directives: %b (the argument's escapes, with \c stop), %s %c, %d %i %u %o %x %X,
- *     %f %e %g, %q (GNU's shell quoting), %% and the * width/precision. Flags - + 0 space
- *     # and a numeric width/precision ride the C printf engine per conversion.
- *   - numbers parse base-0 (0x hex, 0 octal); a non-numeric argument warns on stderr
- *     ("expected a numeric value"), converts as 0 and the final status is 1 (GNU's rc).
- *   - an invalid conversion specification warns ("invalid conversion specification") and
- *     stops the format; the status is 1.
- * Honest scope: C-locale floats only, no %'d grouping, no %a, no \u/\U unicode escapes,
- * no -v. Every deviation is in wtools' usage text, not hidden.
- */
-#include <ctype.h>
+/* printf — the printf applet, one file per tool (wish 0.5.0: the wave files are gone;
+ * helpers used only here stay static, shared helpers live in core/wu_util.c).
+ * Split out of: wu_wave5.c. */
+#if !defined(_WIN32)
+#define _GNU_SOURCE /* execvpe on the POSIX replica side */
+#endif
 #include "wu.h"
+#include "wu_util.h"
+#include <ctype.h>
+#include <errno.h>
+#include <limits.h>
+#include <time.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#ifdef _WIN32
+#include <io.h>
+#include <fcntl.h>
+#include <process.h>
+#include <winioctl.h> /* FSCTL_SET_REPARSE_POINT / FSCTL_GET_REPARSE_POINT, after windows.h */
+#else
+#include <unistd.h>
+#include <fcntl.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/types.h>
+#include <time.h>
+#include <sys/wait.h>
+#include <utime.h>
+#endif
+
 
 /* a private growable string buffer (wu_wave2's StrBuf helpers are static to that file) */
 typedef struct PfBuf { char *s; size_t n, cap; } PfBuf;
 
+
 static void pf_init(PfBuf *b) { b->s = NULL; b->n = 0; b->cap = 0; }
+
 
 static void pf_grow(PfBuf *b, size_t need) {
     if (b->n + need + 1 <= b->cap) return;
@@ -38,6 +47,7 @@ static void pf_grow(PfBuf *b, size_t need) {
     b->cap = cap;
 }
 
+
 static void pf_putn(PfBuf *b, const char *s, size_t n) {
     pf_grow(b, n);
     memcpy(b->s + b->n, s, n);
@@ -45,9 +55,12 @@ static void pf_putn(PfBuf *b, const char *s, size_t n) {
     b->s[b->n] = 0;
 }
 
+
 static void pf_putc(PfBuf *b, char c) { pf_putn(b, &c, 1); }
 
+
 static void pf_puts(PfBuf *b, const char *s) { pf_putn(b, s, strlen(s)); }
+
 
 /* decodes one backslash escape at p (p points AT the backslash) into b; returns the
  * number of source bytes consumed and sets *stop for \c. An unknown escape keeps the
@@ -98,6 +111,7 @@ static size_t wu_pf_escape(const char *p, PfBuf *b, int *stop) {
     return 2;
 }
 
+
 /* runs one text through the escaper; returns 1 when \c stopped the output */
 static int wu_pf_emit_escapes(const char *s, PfBuf *b, int *stop) {
     for (const char *p = s; *p && !*stop;) {
@@ -109,6 +123,7 @@ static int wu_pf_emit_escapes(const char *s, PfBuf *b, int *stop) {
     }
     return *stop;
 }
+
 
 /* --------------------------------------------------------------- %q quoting --- */
 
@@ -138,6 +153,7 @@ static void wu_pf_quote(const char *s, PfBuf *b) {
     pf_putc(b, '\'');
 }
 
+
 /* ---------------------------------------------------------------- numbers --- */
 
 /* parses one numeric argument (base 0: 0x hex and leading-0 octal like GNU). A MISSING
@@ -153,6 +169,7 @@ static long long wu_pf_num_arg(const char *s, int have, int *failed) {
     }
     return v;
 }
+
 
 /* ------------------------------------------------------------- the engine --- */
 
@@ -278,6 +295,7 @@ static int wu_pf_run(const char *fmt, char **args, int nargs, int *ai, int *fail
     return stop;
 }
 
+
 int wu_printf(int argc, char **argv) {
     int i = 1;
     if (i < argc && strcmp(argv[i], "--") == 0) i++;
@@ -308,3 +326,4 @@ int wu_printf(int argc, char **argv) {
     if (failed && rc == 0) rc = 1;
     return rc;
 }
+

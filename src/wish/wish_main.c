@@ -10,6 +10,7 @@
  * An interactive shell sources ~/.wishrc before the first prompt, like bash's ~/.bashrc.
  * Everything the user sees is UTF-8. */
 #include "wish.h"
+#include "../tools/core/wu.h" /* wu_run_applet: the applets compile into this exe */
 
 #include <signal.h>
 
@@ -68,7 +69,14 @@ static void prompt_expand(Buf *b, const char *ps1) {
 static void print_prompt(void) {
     const char *ps1 = getenv("PS1");
     Buf b; buf_init(&b);
-    prompt_expand(&b, (ps1 && *ps1) ? ps1 : "\\u@\\h:\\w$ ");
+    if (ps1 && *ps1) {
+        prompt_expand(&b, ps1);
+    } else {
+        /* user@host shows only when the wishrc asks for it (PROMPT_SHOW_USER=1);
+         * the default is the quiet path that carries the working information */
+        const char *show = getenv("PROMPT_SHOW_USER");
+        prompt_expand(&b, (show && *show == '1') ? "\\u@\\h:\\w$ " : "\\w$ ");
+    }
     fputs(b.s ? b.s : "$ ", stderr);
     fflush(stderr);
     buf_free(&b);
@@ -82,18 +90,45 @@ static void print_ps2(void) {
 
 /* ------------------------------------------------------------------- rc file --- */
 
-/* sources ~/.wishrc (USERPROFILE on Windows) for an interactive shell; a missing file is
- * silent, a broken one reports but cannot stop the shell */
+/* sources the rc file for an interactive shell: %APPDATA%\wish\wishrc (the installer
+ * writes it) first, the Unix-style ~/.wishrc second; a missing file is silent, a broken
+ * one reports but cannot stop the shell */
 static void run_wishrc(void) {
-    const char *home = env_first("USERPROFILE", "HOME");
-    if (!home || !*home) return;
     Buf path; buf_init(&path);
-    buf_puts(&path, home);
-    if (home[strlen(home) - 1] != '/' && home[strlen(home) - 1] != '\\') buf_putc(&path, '/');
-    buf_puts(&path, ".wishrc");
-    FILE *f = fopen(path.s, "rb");
+    FILE *f = NULL;
+#ifdef _WIN32
+    const char *appdata = getenv("APPDATA");
+    if (appdata && *appdata) {
+        buf_puts(&path, appdata);
+        if (appdata[strlen(appdata) - 1] != '/' && appdata[strlen(appdata) - 1] != '\\') buf_putc(&path, '/');
+        buf_puts(&path, "wish/wishrc");
+    }
+#else
+    const char *home = getenv("HOME");
+    if (home && *home) {
+        buf_puts(&path, home);
+        if (home[strlen(home) - 1] != '/') buf_putc(&path, '/');
+        buf_puts(&path, "/.wishrc");
+    }
+#endif
+    f = path.len ? fopen(path.s, "rb") : NULL;
     buf_free(&path);
+#ifndef _WIN32
     if (!f) return;
+#else
+    if (!f) {
+        /* Windows keeps the Unix habit too: ~/.wishrc as the second look */
+        const char *home = env_first("USERPROFILE", "HOME");
+        if (!home || !*home) return;
+        buf_init(&path);
+        buf_puts(&path, home);
+        if (home[strlen(home) - 1] != '/' && home[strlen(home) - 1] != '\\') buf_putc(&path, '/');
+        buf_puts(&path, ".wishrc");
+        f = fopen(path.s, "rb");
+        buf_free(&path);
+        if (!f) return;
+    }
+#endif
     Buf text; buf_init(&text);
     char chunk[8192];
     size_t r;
@@ -154,6 +189,20 @@ int main(int argc, char **argv) {
     install_sigint();
     g_interactive = 0;
 
+    /* scripts say $HOME and cd with no argument; Unix shells always have it, Windows does
+     * not — seed it from the profile so ~ and $HOME mean the user's folder everywhere */
+    if (!getenv("HOME")) {
+        const char *up = getenv("USERPROFILE");
+        if (up && *up) {
+#ifdef _WIN32
+            _putenv_s("HOME", up);
+#else
+            char *e = (char *)malloc(strlen("HOME=") + strlen(up) + 1);
+            if (e) { sprintf(e, "HOME=%s", up); putenv(e); } /* the string belongs to the environment */
+#endif
+        }
+    }
+
     const char *cwdarg = NULL;
     int i = 1;
     for (; i < WISH_ARGC; i++) {
@@ -169,11 +218,27 @@ int main(int argc, char **argv) {
 #endif
     }
 
+    /* --wu: in-process applet runner — the tools compile into this exe, so `wish --wu ls -la`
+     * works from any shell and the exec paths re-enter it for piped applet stages */
+    if (i < WISH_ARGC && !strcmp(argv[i], "--wu")) {
+        if (i + 1 >= WISH_ARGC) return wu_run_applet(NULL, 0, NULL);
+        return wu_run_applet(argv[i + 1], WISH_ARGC - i - 1, &argv[i + 1]);
+    }
+
     /* --exec: builtin runner for pipeline children */
     if (i < WISH_ARGC && !strcmp(argv[i], "--exec")) {
         char **bargv = &argv[i + 1];
         if (!bargv[0]) return 127;
         int st = run_builtin_argv(bargv);
+        fflush(stdout);
+        fflush(stderr);
+        return st;
+    }
+
+    /* --exec-script: brace-group runner for pipeline children (Windows has no fork) */
+    if (i < WISH_ARGC && !strcmp(argv[i], "--exec-script")) {
+        if (i + 1 >= WISH_ARGC) return 127;
+        int st = run_text(argv[i + 1]);
         fflush(stdout);
         fflush(stderr);
         return st;
@@ -266,17 +331,43 @@ int main(int argc, char **argv) {
     char line[16384];
     for (;;) {
         if (g_interactive) {
-            if (pending.len) print_ps2();
-            else print_prompt();
-        }
-        if (!fgets(line, sizeof line, stdin)) {
-            if (g_interactive) {
-                clearerr(stdin); /* Ctrl+C aborted the read: offer a fresh prompt */
+#ifdef _WIN32
+            /* the raw-mode line editor: history, cursor keys, the syntax highlighter */
+            int aborted = 0;
+            Buf pb; buf_init(&pb);
+            if (pending.len) {
+                const char *ps2 = getenv("PS2");
+                buf_puts(&pb, (ps2 && *ps2) ? ps2 : "> ");
+            } else {
+                const char *ps1 = getenv("PS1");
+                if (ps1 && *ps1) prompt_expand(&pb, ps1);
+                else {
+                    const char *show = getenv("PROMPT_SHOW_USER");
+                    prompt_expand(&pb, (show && *show == '1') ? "\\u@\\h:\\w$ " : "\\w$ ");
+                }
+            }
+            char *got = wish_read_line(pb.s ? pb.s : "", &aborted);
+            buf_free(&pb);
+            if (aborted) { /* Ctrl+C: the partial command is gone, like bash */
                 buf_free(&pending);
                 buf_init(&pending);
                 continue;
             }
-            break;
+            if (!got) break; /* Ctrl+D on an empty line: EOF, bash exits too */
+            snprintf(line, sizeof line, "%s", got);
+            free(got);
+#else
+            if (pending.len) print_ps2();
+            else print_prompt();
+            if (!fgets(line, sizeof line, stdin)) {
+                clearerr(stdin);
+                buf_free(&pending);
+                buf_init(&pending);
+                continue;
+            }
+#endif
+        } else {
+            if (!fgets(line, sizeof line, stdin)) break;
         }
         wish_strip_escapes(line);
         size_t n = strlen(line);
@@ -296,6 +387,7 @@ int main(int argc, char **argv) {
         }
         char *cmdtext = buf_take(&pending);
         buf_init(&pending);
+        if (g_interactive) wish_history_add(cmdtext);
         g_busy = 1;
         run_text(cmdtext);
         g_busy = 0;
@@ -305,6 +397,7 @@ int main(int argc, char **argv) {
         }
         if (g_quit) break;
     }
+    wish_line_shutdown();
     if (g_interactive) fputs("exit\n", stderr);
     return g_ctx.last_status;
 }

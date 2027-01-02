@@ -1,0 +1,2 @@
+mkdir -p g && printf 'the needle here\nplain line\n' > g/a.txt && printf 'x\n' > g/b.txt
+{ for s in "FILES & DISK" "SEARCH & TEXT" "GIT"; do printf '\n=== %s ===\n' "$s"; case "$s" in "FILES & DISK") ls -a g | sort; ;; "SEARCH & TEXT") grep -rn "needle" g 2>/dev/null; ls g/*.nomatch >/dev/null 2>&1 && echo found || echo none;; "GIT") [ -d g/.git ] && echo repo || echo "Not a git repo";; esac; done; }

@@ -1,13 +1,15 @@
-/* wu.h — wtools, the wave-1 GNU-coreutils-flavoured tool set for the WinRust terminal.
+/* wu.h — the wtools applets, the GNU-coreutils-flavoured tool set for the wish terminal.
  *
- * One multi-call exe (wtools.exe) that dispatches on argv[0]'s basename or on the first
- * argument, busybox-style; wish.exe falls back to it for the applet names, so `ls`, `grep` &
- * friends work in the shell without 13 separate exes in the payload.
+ * The multi-call wtools.exe is gone: every applet compiles into wish.exe and is dispatched
+ * in-process — wish_main calls wu_run_applet(name, argc, argv) for `wish --wu ls ...` (the
+ * dispatcher lives in wu_main.c, the applet table in wu_applets.h). The applets share one
+ * support half (core/wu_util.c + core/wu_util.h); every applet has its own <name>.c beside
+ * it since 0.5.0.
  *
- * Honest scope (wave 1): cat cp echo grep head ls mkdir mv pwd rm tail touch wc — POSIX-flavoured
- * behaviour on a Windows base (Win32 wide APIs for paths, the CRT for streams). Not GNU: no
- * owners/ACLs in ls -l, no touch -t, no head -c, grep speaks the regex subset listed in wu_grep's
- * usage, not full ERE/BRE. Documented in each applet's usage line, not hidden.
+ * Honest scope: cat cp echo grep head ls mkdir mv pwd rm tail touch wc and friends —
+ * POSIX-flavoured behaviour on a Windows base (Win32 wide APIs for paths, the CRT for
+ * streams). Not GNU: no owners/ACLs in ls -l, no touch -t, no head -c, grep speaks the regex
+ * subset printed in the applet summary, not full ERE/BRE. Documented, not hidden.
  *
  * Every .c includes this header first; same secure-CRT silence as wish.h. */
 #ifndef WU_H
@@ -30,6 +32,12 @@
 #endif
 #include <windows.h> /* inside the branch: the r25 lesson, the CI's clang compiles this half */
 #endif
+
+/* ------------------------------------------------------------ dispatcher --- */
+/* runs one applet in-process: `wish --wu <name> args...`. name == NULL prints the
+ * honest applet summary and returns 0; an unknown name reports and returns 2. A
+ * basename with an .exe-style tail still resolves (the old argv[0] dispatch). */
+int wu_run_applet(const char *name, int argc, char **argv);
 
 /* ------------------------------------------------------------- applet entries --- */
 int wu_cat(int argc, char **argv);
@@ -173,6 +181,12 @@ const char *wu_uniq_skip(const char *s, long fields, long chars);
  * 0 unparseable (sort falls back to its string compare for those pairs). */
 int wu_parse_hnum(const char *s, double *out);
 
+/* env's environment merge: applies -i/-u/NAME=VALUE tweaks over a base
+ * snapshot into out[0..maxout-1]; returns the effective count. */
+int wu_env_apply(char *const *base, int nbase, int empty_base,
+                 char *const *unsets, int nunsets, char *const *sets, int nsets,
+                 char **out, int maxout);
+
 /* -------------------------------------------------- wave-4 pure helpers --- */
 /* the lexical path canonicalizer behind realpath and readlink -f: makes path absolute
  * against cwd, drops "." and empties, resolves ".." (popping at the root only for absolute
@@ -203,7 +217,7 @@ const char *wu_sort_key_ex(const char *s, long k, int has_sep, char sep);
 void wu_die(void); /* out of memory: one line and exit(2), same convention as wish */
 
 /* the shared line reader (\n kept, so byte counts stay exact); 1 line read, 0 EOF.
- * Public since wave 2: sort, uniq, sed and tee walk the same streams. */
+ * Shared by sort, uniq, sed and tee: they walk the same streams. */
 int wu_read_line(FILE *f, char **out, size_t *cap);
 
 /* the shared stream openers: "-" means stdin, paths are UTF-8, NULL on failure */
