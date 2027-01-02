@@ -39,10 +39,12 @@ jobs:
       - name: Publish the release (one asset)
         shell: bash
         run: |
-          TAG="${GITHUB_REF_NAME}"
+          # a tag push names itself; a dispatch on main falls back to the newest changelog
+          # version, whose tag must already exist (the maintainer pushes it)
+          if [[ "$GITHUB_REF_NAME" == v* ]]; then TAG="$GITHUB_REF_NAME"; else TAG="v$(grep -m1 '^## ' CHANGELOG.md | sed 's/^## \([^ ]*\).*/\1/')"; fi
           NOTES=$(awk '/^## /{f=(index($0,"'"$TAG"'")>0)} f && !/^## /{print} f && /^## /&&++c==2{exit}' CHANGELOG.md)
           if [ -z "$NOTES" ]; then NOTES="wish $TAG"; fi
-          gh release create "$TAG" --title "wish $TAG" --notes "$NOTES"
+          gh release create "$TAG" --title "wish $TAG" --notes "$NOTES" || gh release edit "$TAG" --notes "$NOTES" || true
           gh release upload "$TAG" ./wish-install.exe --clobber
         env:
           GH_TOKEN: ${{ github.token }}
