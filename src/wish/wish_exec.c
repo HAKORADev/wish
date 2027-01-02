@@ -46,7 +46,7 @@ enum {
     B_NONE = 0, B_CD, B_PWD, B_ECHO, B_EXIT, B_EXPORT, B_UNSET, B_ENV, B_SET,
     B_WHICH, B_TYPE, B_CLEAR, B_HELP,
     B_TEST, B_PRINTF, B_READ, B_EVAL, B_SOURCE, B_LOCAL, B_DECLARE, B_SHIFT, B_BREAK, B_CONTINUE, B_RETURN,
-    B_ALIAS, B_UNALIAS, B_HISTORY, B_GETOPTS
+    B_ALIAS, B_UNALIAS, B_HISTORY, B_GETOPTS, B_TRUE, B_FALSE
 };
 
 static int builtin_id(const char *name) {
@@ -78,6 +78,10 @@ static int builtin_id(const char *name) {
     if (!strcmp(name, "unalias")) return B_UNALIAS;
     if (!strcmp(name, "history")) return B_HISTORY;
     if (!strcmp(name, "getopts")) return B_GETOPTS;
+    /* true/false are builtins like bash's (and the compound executor's connector stub
+     * runs one on every `&&`/`||` tail after a construct — that must never spawn) */
+    if (!strcmp(name, "true")) return B_TRUE;
+    if (!strcmp(name, "false")) return B_FALSE;
     return B_NONE;
 }
 
@@ -381,7 +385,7 @@ static int bi_help(void) {
         "\n"
         "builtins: cd pwd echo exit export unset env set which type clear help\n"
         "          test [ printf read eval source . local declare typeset shift break continue return\n"
-        "          alias unalias history getopts\n"
+        "          alias unalias history getopts true false\n"
         "\n"
         "options:  echo -n -e -E; set -e (errexit; unwinds scripts, returns to the prompt\n"
         "          interactively); set -- words sets \"$@\"\n"
@@ -434,6 +438,8 @@ int run_builtin_argv(char **argv) {
         case B_UNALIAS: return bi_unalias(argv);
         case B_HISTORY: return bi_history(argv);
         case B_GETOPTS: return bi_getopts(argv);
+        case B_TRUE: return 0;
+        case B_FALSE: return 1;
         default: return 127;
     }
 }
@@ -1242,7 +1248,8 @@ static int exec_pipeline_win(Cmd *cmds, int bg) {
                     char *selfp = self_exe_path();
                     if (selfp) {
                         quote_arg(&cl, selfp);
-                        buf_puts(&cl, " --wu");
+                        buf_puts(&cl, " --wu "); /* the trailing space IS argv[0]'s separator:
+                                                  * the builder below only spaces a >0 args */
                         free(selfp);
                     }
                 }

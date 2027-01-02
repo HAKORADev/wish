@@ -64,6 +64,11 @@ after the first install testing: the fixes below are part of this same 0.5.0 tag
   size on Windows), 1K units, `-h` shaped like coreutils ("4.0K" under ten, "20K" past it)
   — the shared human formatter was fixed for `df -h`/`ls -h` too; files print only when
   they are the operand, like GNU
+- **`true`/`false` are builtins like bash's** — the compound executor seeds every `&&`/`||`
+  tail after a construct with a `true`/`false` stub, and with the applet-first rule that
+  stub would have spawned a child per connector; as builtins the tails stay in-process,
+  and the first CI run of this tag caught exactly that (plus a missing separator in the
+  re-entry line, `--wumkdir` — one space, nine red cases)
 - the REPL never asked the old `PROMPT_SHOW_USER`; the wishrc template was rewritten for
   the new default prompt and the working aliases
 
