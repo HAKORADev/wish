@@ -24,8 +24,12 @@ for case_file in cases/*.sh; do
     else
         fail=$((fail + 1)); failed+=("$case_file")
         echo "FAIL $case_file"
-        diff "$scratch/bash.out" "$scratch/wish.out" | head -6
-        diff "$scratch/bash.rc" "$scratch/wish.rc" | head -2
+        echo "--- stdout diff (< bash, > wish):"
+        diff "$scratch/bash.out" "$scratch/wish.out" || true
+        echo "--- rc diff:"
+        diff "$scratch/bash.rc" "$scratch/wish.rc" || true
+        echo "--- wish stderr:"
+        cat "$scratch/wish.err" || true
     fi
 done
 echo "differential: $pass passed, $fail failed"
