@@ -26,11 +26,7 @@ jobs:
           ./build/Release/tools_unit_tests.exe
       - name: Differential battery vs bash
         shell: bash
-        run: |
-          # the battery tests OUR applets: strip Git's usr/bin off PATH so CreateProcess
-          # cannot resolve ls/sort to the MSYS exes (their pipe writes convert LF to CRLF)
-          export PATH="/c/Windows/System32:/c/Windows"
-          tests/diff/run.sh
+        run: tests/diff/run.sh
         env:
           WISH: ${{ github.workspace }}/build/Release/wish.exe
           BASH_BIN: C:\Program Files\Git\bin\bash.exe

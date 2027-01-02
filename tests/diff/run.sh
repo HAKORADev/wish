@@ -11,6 +11,15 @@ command -v cygpath >/dev/null 2>&1 && WISH="$(cygpath -u "$WISH")" # a windows-s
 BASH_BIN="${BASH_BIN:-bash}"
 command -v cygpath >/dev/null 2>&1 && [ -n "${BASH_BIN:-}" ] && case "$BASH_BIN" in *[\\]*) BASH_BIN="$(cygpath -u "$BASH_BIN")";; esac
 [ -x "$WISH" ] || { echo "wish binary not found at $WISH" >&2; exit 2; }
+# the cases exercise wish's OWN applets: on windows the harness's PATH would let
+# CreateProcess resolve ls/sort/du to the MSYS exes (their pipe writes convert LF to
+# CRLF and poison the comparison), so wish alone runs against a bare windows PATH
+CLEANPATH="/c/Windows/System32:/c/Windows"
+if [ "${OS:-}" = "Windows_NT" ]; then
+    run_wish() { env PATH="$CLEANPATH" "$WISH" "$@"; }
+else
+    run_wish() { "$WISH" "$@"; }
+fi
 pass=0; fail=0; failed=()
 KNOWN="$PWD/$(dirname "${BASH_SOURCE[0]:-$0}")/windows-known-diffs.txt"
 [ -f windows-known-diffs.txt ] && KNOWN="$PWD/windows-known-diffs.txt"
@@ -28,7 +37,7 @@ for case_file in cases/*.sh; do
     fi
     cp "$case_file" "$scratch/case.sh"
     (cd "$scratch" && "$BASH_BIN" case.sh > bash.out 2>bash.err; echo $? > bash.rc)
-    (cd "$scratch" && "$WISH" case.sh > wish.out 2>wish.err; echo $? > wish.rc)
+    (cd "$scratch" && run_wish case.sh > wish.out 2>wish.err; echo $? > wish.rc)
     if diff -q "$scratch/bash.out" "$scratch/wish.out" >/dev/null 2>&1 &&
        diff -q "$scratch/bash.rc" "$scratch/wish.rc" >/dev/null 2>&1; then
         pass=$((pass + 1))
