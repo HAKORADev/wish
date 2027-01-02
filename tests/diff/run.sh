@@ -41,6 +41,10 @@ for case_file in cases/*.sh; do
         diff "$scratch/bash.rc" "$scratch/wish.rc" || true
         echo "--- wish stderr:"
         cat "$scratch/wish.err" || true
+        echo "--- bytes (bash vs wish, first differing lines):"
+        if ! diff -q "$scratch/bash.out" "$scratch/wish.out" >/dev/null 2>&1; then
+            diff "$scratch/bash.out" "$scratch/wish.out" | grep -E '^[<>]' | head -4 | od -c | head -8
+        fi
     fi
 done
 echo "differential: $pass passed, $fail failed"
