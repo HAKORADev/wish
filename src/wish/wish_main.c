@@ -21,6 +21,7 @@
 #include <direct.h>
 #include <process.h>
 #include <io.h> /* _isatty, _fileno */
+#include <fcntl.h> /* _O_BINARY */
 #pragma comment(lib, "shell32.lib")
 #else
 #include <unistd.h>
