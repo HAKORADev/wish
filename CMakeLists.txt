@@ -88,6 +88,9 @@ endif()
 # test step) and link the same sources, so a check cannot bloat the binary.
 enable_testing()
 
+# the shell's harness speaks fork/waitpid, so it builds on POSIX only; Windows runs the
+# tools suite plus the differential battery (which exercises the shell end-to-end anyway)
+if(UNIX)
 add_executable(wish_unit_tests EXCLUDE_FROM_ALL
   src/wish/wish_tests.c
   src/wish/wish_lex.c
@@ -145,6 +148,7 @@ add_executable(wish_unit_tests EXCLUDE_FROM_ALL
 
 target_include_directories(wish_unit_tests PRIVATE src/tools src/tools/core)
 add_test(NAME wish_unit COMMAND wish_unit_tests)
+endif()
 
 add_executable(tools_unit_tests EXCLUDE_FROM_ALL
   src/tools/wu_tests.c
