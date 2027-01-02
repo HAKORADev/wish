@@ -33,14 +33,7 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item ./build/Release/setup.exe ./wish-install.exe
-          python -c """
-          import struct, zlib
-          exe = open('./build/Release/wish.exe','rb').read()
-          inst = open('./wish-install.exe','rb').read()
-          blob = exe + struct.pack('<4sQII', b'WSI1', len(exe), zlib.crc32(exe) & 0xffffffff, 0)
-          open('./wish-install.exe','wb').write(inst + blob)
-          print('packed', len(blob))
-          """
+          python -c "import struct,zlib; exe=open('./build/Release/wish.exe','rb').read(); inst=open('./wish-install.exe','rb').read(); blob=exe+struct.pack('<4sQII', b'WSI1', len(exe), zlib.crc32(exe) & 0xffffffff, 0); open('./wish-install.exe','wb').write(inst+blob); print('packed', len(blob))"
       - name: The packed installer answers and carries the payload
         run: ./wish-install.exe --version
       - name: Publish the release (one asset)
