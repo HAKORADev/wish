@@ -195,15 +195,12 @@ add_test(NAME tools_unit COMMAND tools_unit_tests)
 
 # ------------------------------------------------------ the installer bundle --
 if(WIN32)
-  add_executable(setup src/installer/installer.c src/installer/installer.rc)
+  # ONE binary, two jobs: wish-install.exe installs; a copy named uninstal.exe dispatches
+  # to uninstall_main (the exe name decides) and removes exactly what uninstal.data lists
+  add_executable(setup src/installer/installer.c src/installer/uninstaller.c src/installer/installer.rc)
   target_include_directories(setup PRIVATE ${CMAKE_SOURCE_DIR}/assets ${CMAKE_SOURCE_DIR}/src/installer)
   target_link_libraries(setup PRIVATE shell32 user32 advapi32 ole32 uuid)
   # installer.rc already embeds the requireAdministrator manifest; skip the one
   # MSVC would add on top (CVT1100 duplicate resource)
   target_link_options(setup PRIVATE "/MANIFEST:NO")
-  add_executable(uninstal src/installer/uninstaller.c src/installer/uninstaller.rc)
-  target_include_directories(uninstal PRIVATE ${CMAKE_SOURCE_DIR}/assets ${CMAKE_SOURCE_DIR}/src/installer)
-  target_link_libraries(uninstal PRIVATE shell32 user32 advapi32)
-  # same manifest story: uninstaller.rc embeds its own, skip the generated one
-  target_link_options(uninstal PRIVATE "/MANIFEST:NO")
 endif()
