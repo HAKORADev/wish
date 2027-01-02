@@ -186,6 +186,12 @@ int main(int argc, char **argv) {
 #endif
 
     setvbuf(stdout, NULL, _IONBF, 0);
+#ifdef _WIN32
+    /* redirected stdout/stderr stay LF-pure (bash's byte rule: a capture compares equal
+     * to bash's); the console keeps its translate mode, the line editor prints \r\n */
+    if (!_isatty(_fileno(stdout))) _setmode(_fileno(stdout), _O_BINARY);
+    if (!_isatty(_fileno(stderr))) _setmode(_fileno(stderr), _O_BINARY);
+#endif
     install_sigint();
     g_interactive = 0;
 
