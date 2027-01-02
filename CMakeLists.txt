@@ -148,7 +148,7 @@ add_test(NAME wish_unit COMMAND wish_unit_tests)
 
 add_executable(tools_unit_tests EXCLUDE_FROM_ALL
   src/tools/wu_tests.c
-  src/wish/wish_utf.c /* the tools speak the same utf codec on Windows */
+  src/wish/wish_utf.c # the tools speak the same utf codec on Windows
   src/tools/core/wu_util.c
   src/tools/wu_main.c
   src/tools/basename.c
