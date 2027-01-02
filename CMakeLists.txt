@@ -148,6 +148,7 @@ add_test(NAME wish_unit COMMAND wish_unit_tests)
 
 add_executable(tools_unit_tests EXCLUDE_FROM_ALL
   src/tools/wu_tests.c
+  src/wish/wish_utf.c /* the tools speak the same utf codec on Windows */
   src/tools/core/wu_util.c
   src/tools/wu_main.c
   src/tools/basename.c
@@ -191,7 +192,7 @@ add_executable(tools_unit_tests EXCLUDE_FROM_ALL
   src/tools/which.c
   src/tools/xargs.c
   src/tools/yes.c)
-target_include_directories(tools_unit_tests PRIVATE src/tools src/tools/core)
+target_include_directories(tools_unit_tests PRIVATE src/tools src/tools/core src/wish)
 add_test(NAME tools_unit COMMAND tools_unit_tests)
 
 # ------------------------------------------------------ the installer bundle --
