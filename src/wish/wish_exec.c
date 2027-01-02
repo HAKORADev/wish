@@ -1113,17 +1113,23 @@ static int exec_pipeline_win(Cmd *cmds, int bg) {
         }
 
         /* a { group; } runs its body through the compound layer; with pipes or redirections
-         * it re-enters this exe as --exec-script, the builtin child trick (Windows: no fork) */
+         * it re-enters this exe as --exec-script, the builtin child trick (Windows: no fork).
+         * The in-process case returns directly: falling through would re-run this stage
+         * against the rest of the dispatch chain (the POSIX path continues the same way). */
         else if (c->group) {
             AssignSave sv[32];
             int na = apply_assigns(&assigns[i], sv, 32);
             if (n == 1 && !in_open && !out_open && !err_open && !dup21) {
                 status = run_text_x(c->group, NULL); /* stdio untouched: in-process is exact */
+                restore_assigns(sv, na);
                 fflush(stdout);
                 fflush(stderr);
-            } else {
-                status = spawn_group(c->group, in, out, err);
+                free_assigns(assigns, n);
+                free_all(argvs, n);
+                free(pure);
+                return status;
             }
+            status = spawn_group(c->group, in, out, err);
             restore_assigns(sv, na);
         }
         /* a [[ ]] runs in-process: it prints nothing, so the pipe wiring is untouched */
