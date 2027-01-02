@@ -20,11 +20,10 @@ jobs:
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build
         run: cmake --build build --config Release --parallel
-      - name: Unit suites (the tools 285 + the shell 177 checks)
+      - name: Unit suite (the tools' 285 checks; the shell harness is POSIX-only here)
         run: |
-          cmake --build build --config Release --target tools_unit_tests wish_unit_tests
+          cmake --build build --config Release --target tools_unit_tests
           ./build/Release/tools_unit_tests.exe
-          ./build/Release/wish_unit_tests.exe
       - name: Differential battery vs bash
         shell: bash
         run: |

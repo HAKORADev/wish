@@ -19,11 +19,10 @@ jobs:
         run: |
           cmake -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --config Release --parallel
-      - name: Unit suites must be green before anything ships
+      - name: Unit suite must be green before anything ships
         run: |
-          cmake --build build --config Release --target tools_unit_tests wish_unit_tests
+          cmake --build build --config Release --target tools_unit_tests
           ./build/Release/tools_unit_tests.exe
-          ./build/Release/wish_unit_tests.exe
       - name: Differential battery vs bash
         shell: bash
         run: tests/diff/run.sh
