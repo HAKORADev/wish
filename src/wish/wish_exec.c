@@ -1118,7 +1118,7 @@ static int exec_pipeline_win(Cmd *cmds, int bg) {
             AssignSave sv[32];
             int na = apply_assigns(&assigns[i], sv, 32);
             if (n == 1 && !in_open && !out_open && !err_open && !dup21) {
-                status = run_text_x(c->group); /* stdio untouched: in-process is exact */
+                status = run_text_x(c->group, NULL); /* stdio untouched: in-process is exact */
                 fflush(stdout);
                 fflush(stderr);
             } else {
