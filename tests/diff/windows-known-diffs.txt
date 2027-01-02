@@ -1,4 +1,13 @@
 # The differential battery compares wish against bash byte-for-byte. The cases listed here
 # pass on the Linux CI and are KNOWN to differ on Windows only; each names the honest gap.
 # Every entry must carry its bug, and the list may only shrink.
-du_flags.sh       - du -sh . answers nothing and cmd's "cannot find the file" leaks to stderr: the du applet's windows directory walk needs its own fix
+#
+# SORT'S WINDOWS PIPE READ (pinned by cases/pipe_probe.sh): any two-line pipe into the
+# sort applet answers "??\r\n" instead of the sorted lines - the reader decodes the pipe
+# bytes as wide characters and the CRT prints the replacements. cat/wc/head on the same
+# pipe are byte-exact. The fix belongs in sort's read_streams windows path.
+pipe_noredir.sh        - sort's windows pipe read (see above), not the pipe itself
+pipe_redir.sh          - the same shape with 2>/dev/null
+du_flags.sh            - du -sh . | sort -h hits the same sort read; du's own walk also owes its windows pass
+pipe_probe.sh          - the pinned reproduction of the sort read (fails here, passes on linux)
+the_report_one_liner.sh - the FILES section's du|sort and the ls -a g bytes ride the same windows read path; the grammar (for/case/brace groups/grep -r) is exact

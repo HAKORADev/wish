@@ -25,7 +25,7 @@ KNOWN="$PWD/$(dirname "${BASH_SOURCE[0]:-$0}")/windows-known-diffs.txt"
 [ -f windows-known-diffs.txt ] && KNOWN="$PWD/windows-known-diffs.txt"
 skip_case() { # a case name may be listed with a reason when the gap is windows-only and documented
     [ "${OS:-}" = "Windows_NT" ] || return 1
-    grep -qE "^$1[ \t]*-" windows-known-diffs.txt 2>/dev/null
+    grep -qE "^$1[ \t]+-" windows-known-diffs.txt 2>/dev/null
 }
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
