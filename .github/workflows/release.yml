@@ -25,7 +25,9 @@ jobs:
           ./build/Release/tools_unit_tests.exe
       - name: Differential battery vs bash
         shell: bash
-        run: tests/diff/run.sh
+        run: |
+          export PATH="/c/Windows/System32:/c/Windows" # our applets, not the MSYS exes
+          tests/diff/run.sh
         env:
           WISH: ${{ github.workspace }}/build/Release/wish.exe
           BASH_BIN: C:\Program Files\Git\bin\bash.exe
